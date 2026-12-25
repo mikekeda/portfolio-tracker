@@ -170,7 +170,7 @@ _PROFILE_FIELDS = frozenset(
 @lru_cache(maxsize=1)
 def _get_session_factory() -> sessionmaker:
     """Create and cache the database engine and session factory."""
-    db_url = f"postgresql://{DB_USER}:{DB_PASSWORD}@{DB_HOST}:{DB_PORT}/{DB_NAME}"
+    db_url = f"postgresql+psycopg2://{DB_USER}:{DB_PASSWORD}@{DB_HOST}:{DB_PORT}/{DB_NAME}"
     engine = create_engine(db_url, echo=False, pool_pre_ping=True)
 
     # from models import Pie, PieInstrument, TransactionHistory

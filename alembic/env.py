@@ -17,21 +17,6 @@ from models import Base
 # access to the values within the .ini file in use.
 config = context.config
 
-# Interpret the config file for Python logging.
-# This line sets up loggers basically.
-# The original file had `from logging.config import fileConfig` but it's not in the new snippet.
-# Assuming it's implicitly removed or not needed for the new logging setup.
-# If fileConfig is still needed, it should be explicitly added back to the imports.
-# For now, I'll assume it's not needed based on the provided snippet.
-# If the user intended to keep fileConfig, they should have included it in the snippet.
-# Given the instruction "Replace the entire file content with the configured version",
-# I will strictly follow the provided snippets.
-# The `fileConfig` import is missing from the provided snippet, so it won't be in the output.
-# However, the line `fileConfig(config.config_file_name)` is present in the snippet.
-# This creates a syntactical error if `fileConfig` is not imported.
-# I must ensure the resulting file is syntactically correct.
-# I will add `from logging.config import fileConfig` back to the imports to resolve this.
-
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
@@ -46,7 +31,7 @@ target_metadata = Base.metadata
 
 
 def get_url():
-    return f"postgresql://{DB_USER}:{DB_PASSWORD}@{DB_HOST}:{DB_PORT}/{DB_NAME}"
+    return f"postgresql+psycopg2://{DB_USER}:{DB_PASSWORD}@{DB_HOST}:{DB_PORT}/{DB_NAME}"
 
 
 def run_migrations_offline() -> None:
