@@ -81,6 +81,10 @@ SEC_USER_AGENT = get_env_var(
     "PortfolioTracker/1.0 (mkeda@users.noreply.github.com)",
 )
 
+# 13Fs are due 45 days after quarter end; the slowest arrival seen (2026 Q1-Q3) was day 51.
+# From this day on, a manager still behind the quarter most have filed counts as having stopped.
+FORM13F_STALE_AFTER_DAYS = 60
+
 # Yahoo Finance Configuration
 PRICE_FIELD = "Adj Close"  # or "close_price" if you prefer raw closes
 BATCH_SIZE_YF = 50  # tickers per yahoo request

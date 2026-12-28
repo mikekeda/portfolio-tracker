@@ -166,3 +166,69 @@ def test_closed_and_reentered_holdings_match_stock_detail():
                 assert detail['moves']['closed_positions'][0]['shares_prev'] == closed['shares_prev']
 
     asyncio.run(check())
+
+
+def test_every_cross_manager_view_leaves_out_a_manager_that_stopped_filing():
+    quarters = {"Active": (date(2026, 3, 31), date(2026, 6, 30)), "Stopped": (date(2025, 12, 31), date(2026, 3, 31))}
+
+    async def check():
+        async with postgres_database() as factory:
+            async with factory.begin() as session:
+                stamp = datetime(2026, 9, 16)
+                session.add(
+                    Instrument(
+                        id=7,
+                        t212_code="ACME",
+                        yahoo_symbol="ACME",
+                        name="Acme",
+                        currency="USD",
+                        created_at=stamp,
+                        updated_at=stamp,
+                    )
+                )
+                names = ["Active 1", "Active 2", "Stopped"]
+                session.add_all(Form13FManager(id=i, name=n, cik=str(i), created_at=stamp) for i, n in enumerate(names))
+                await session.flush()
+                for manager_id, name in enumerate(names):
+                    for age, period in enumerate(quarters[name.split()[0]]):
+                        filing_id = manager_id * 2 + age
+                        session.add(
+                            Form13FFiling(
+                                id=filing_id,
+                                manager_id=manager_id,
+                                report_date=period,
+                                form="13F-HR",
+                                accession_number=str(filing_id),
+                                total_value=1000000,
+                                created_at=stamp,
+                            )
+                        )
+                        await session.flush()
+                        shares = 100 * (1 + age)
+                        session.add(
+                            Form13FHolding(
+                                filing_id=filing_id,
+                                instrument_id=7,
+                                issuer="Acme",
+                                cusip="7",
+                                shares=shares,
+                                value=shares * 1000,
+                            )
+                        )
+            async with factory() as session:
+                holders = (await _get_form13f_for_instruments(session, [7]))[7]["holders"]
+                assert {h["name"] for h in holders} == {"Active 1", "Active 2"}
+                highlights = await get_form13f_highlights(session=session)
+                assert highlights["stale_managers"] == [{"name": "Stopped", "report_date": "2026-03-31"}]
+                assert highlights["consensus_report_date"] == "2026-06-30"
+                assert {m["name"] for m in highlights["most_bought"][0]["buy_managers"]} == {"Active 1", "Active 2"}
+                cards = await get_form13f_managers_list(session=session)
+                assert {c["name"]: c["is_stale"] for c in cards} == {
+                    "Active 1": False,
+                    "Active 2": False,
+                    "Stopped": True,
+                }
+                [radar] = await get_13f_not_in_portfolio(min_managers=1, session=session)
+                assert {m["name"] for m in radar["managers"]} == {"Active 1", "Active 2"}
+
+    asyncio.run(check())

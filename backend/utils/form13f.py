@@ -4,7 +4,7 @@ functions, and the DB query helper used across multiple views.
 """
 
 from collections import defaultdict
-from datetime import date
+from datetime import date, datetime, timedelta
 from math import isfinite
 from typing import Optional, TypedDict
 from types import SimpleNamespace
@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from config import FORM13F_STALE_AFTER_DAYS, TIMEZONE
 from models import Form13FFiling, Form13FHolding, Form13FManager, Instrument, InstrumentYahoo
 
 from backend.utils.form13f_actions import HON_CUSIPS, quantity_split_history
@@ -23,18 +24,32 @@ FORM13F_INCREASE_EFFECTIVE_NEW = 1000  # +1000%+ = effectively new position
 FORM13F_TRIM_EFFECTIVE_LIQUIDATION = -90  # -90%+ = effectively liquidated
 
 
-def current_manager_ids(latest_by_manager: dict[int, date]) -> tuple[set[int], Optional[date]]:
-    """
-    Manager ids filed up to the consensus quarter, and that quarter (the newest any has filed).
+def _last_quarter_end(day: date) -> date:
+    """Latest calendar quarter end on or before `day`."""
+    following = day + timedelta(days=1)
+    return date(following.year, 3 * ((following.month - 1) // 3) + 1, 1) - timedelta(days=1)
 
-    A manager that stopped filing still has two filings on record, so a cross-manager view that
-    just takes each manager's two most recent compares its stale delta against everyone else's
-    current one. Callers aggregating across managers must drop the ids this omits.
+
+def current_manager_ids(
+    latest_by_manager: dict[int, date], today: Optional[date] = None
+) -> tuple[set[int], Optional[date]]:
+    """
+    Manager ids still filing, and the consensus quarter: the newest at least half have reached.
+
+    Early filers of a new quarter count alongside managers still on the previous one until
+    FORM13F_STALE_AFTER_DAYS after it ends. A manager that stopped filing still has two filings
+    on record, whose stale delta must not be mixed with current ones, so callers aggregating
+    across managers must drop the ids this omits.
     """
     if not latest_by_manager:
         return set(), None
-    quarter = max(latest_by_manager.values())
-    return {mid for mid, report_date in latest_by_manager.items() if report_date >= quarter}, quarter
+    today = today or datetime.now(TIMEZONE).date()
+    newest_first = sorted(latest_by_manager.values(), reverse=True)
+    consensus = newest_first[(len(newest_first) - 1) // 2]
+    overdue = _last_quarter_end(today - timedelta(days=FORM13F_STALE_AFTER_DAYS))
+    # Capped at the consensus, or a scraper that stalls mid-season would drop most managers.
+    required = min(overdue, consensus)
+    return {mid for mid, quarter in latest_by_manager.items() if quarter >= required}, consensus
 
 
 class Form13FHolder(TypedDict):

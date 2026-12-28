@@ -1,11 +1,16 @@
 import asyncio
-from datetime import date
+from datetime import date, datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
-from backend.utils.form13f import _compute_form13f_change, _compute_form13f_signal_score, split_adjusted_shares
+from backend.utils.form13f import (
+    _compute_form13f_change,
+    _compute_form13f_signal_score,
+    current_manager_ids,
+    split_adjusted_shares,
+)
 from backend.utils.form13f_actions import quantity_split_history
 from backend.views.form13f import _adjust_previous_holdings, _aggregate_holdings_by_cusip, _build_portfolio_and_moves
 
@@ -233,3 +238,88 @@ def test_ingestion_maps_both_honeywell_cusips_to_existing_instrument():
     session = SimpleNamespace(execute=Mock(return_value=Result(rows=[SimpleNamespace(id=7, isin='US4385161066')])))
     mapping = _build_cusip_to_instrument_map(session)
     assert mapping['438516106'] == mapping['438516205'] == 7
+
+
+SEP, DEC, MAR = date(2025, 9, 30), date(2025, 12, 31), date(2026, 3, 31)
+
+
+def filed(*groups):
+    """{manager_id: latest quarter} from (count, quarter) groups, ids running from 1."""
+    quarters = [quarter for count, quarter in groups for _ in range(count)]
+    return dict(enumerate(quarters, start=1))
+
+
+def test_first_early_filer_does_not_evict_managers_who_are_not_late():
+    # Real case: on 7 May 2026 one manager had filed Q1 and the rest were still on Q4.
+    ids, quarter = current_manager_ids(filed((19, DEC), (1, MAR)), today=date(2026, 5, 7))
+    assert len(ids) == 20 and quarter == DEC
+
+
+@pytest.mark.parametrize(
+    "today, kept, quarter",
+    [
+        (date(2026, 5, 15), 21, MAR),  # filing deadline
+        (date(2026, 5, 29), 21, MAR),  # day 59
+        (date(2026, 5, 30), 18, MAR),  # day 60: whoever is still on Q4 has stopped filing
+    ],
+)
+def test_managers_behind_the_new_quarter_are_dropped_only_after_the_grace_period(today, kept, quarter):
+    ids, consensus = current_manager_ids(filed((3, DEC), (18, MAR)), today=today)
+    assert (len(ids), consensus) == (kept, quarter)
+
+
+@pytest.mark.parametrize("today", [date(2026, 5, 7), date(2026, 5, 20), date(2026, 6, 30), date(2026, 7, 20)])
+def test_manager_that_stopped_filing_stays_dropped_through_the_next_season(today):
+    # Everyone else moving to Q1 before day 60 must not make the old filing look current again.
+    ids, _ = current_manager_ids(filed((1, SEP), (20, MAR)), today=today)
+    assert 1 not in ids and len(ids) == 20
+
+
+@pytest.mark.parametrize("already_filed, quarter", [(9, DEC), (10, MAR), (19, MAR)])
+def test_consensus_quarter_is_the_one_half_the_managers_have_reached(already_filed, quarter):
+    latest = filed((already_filed, MAR), (20 - already_filed, DEC))
+    ids, consensus = current_manager_ids(latest, today=date(2026, 5, 18))
+    assert len(ids) == 20 and consensus == quarter
+
+
+@pytest.mark.parametrize("early", [0, 1, 9])
+def test_scraper_that_stalls_mid_season_drops_no_one(early):
+    # Nobody else's filing arrived, so being behind says nothing about the managers.
+    ids, quarter = current_manager_ids(filed((early, MAR), (20 - early, DEC)), today=date(2026, 12, 28))
+    assert len(ids) == 20 and quarter == DEC
+
+
+@pytest.mark.parametrize("today, kept", [(date(2027, 2, 28), 21), (date(2027, 3, 1), 20)])
+def test_grace_period_for_the_december_quarter_ends_in_the_next_year(today, kept):
+    ids, _ = current_manager_ids(filed((1, date(2026, 9, 30)), (20, date(2026, 12, 31))), today=today)
+    assert len(ids) == kept
+
+
+def test_no_filings_have_no_consensus():
+    assert current_manager_ids({}) == (set(), None)
+
+
+def test_holdings_keep_their_13f_signal_while_the_season_is_open(monkeypatch):
+    from backend.utils import form13f
+
+    early, late = (SimpleNamespace(id=i, name=f"Manager {i}", cik=str(i)) for i in (1, 2))
+    filings = [
+        (
+            SimpleNamespace(
+                id=fid, manager_id=m.id, report_date=quarter, total_value=1000000, accession_number=str(fid)
+            ),
+            m,
+        )
+        for fid, m, quarter in [(4, early, MAR), (3, early, DEC), (2, late, DEC), (1, late, SEP)]
+    ]
+    rows = [
+        (SimpleNamespace(filing_id=fid, shares=shares, value=shares * 100), 7)
+        for fid, shares in [(4, 100), (3, 100), (2, 400), (1, 100)]
+    ]
+    session = SimpleNamespace(
+        execute=AsyncMock(side_effect=[Result(rows=[(7, {}, "TEST")]), Result(rows=filings), Result(rows=rows)])
+    )
+    monkeypatch.setattr(form13f, "datetime", SimpleNamespace(now=lambda tz: datetime(2026, 5, 7, tzinfo=timezone.utc)))
+    result = asyncio.run(form13f._get_form13f_for_instruments(session, [7]))[7]
+    assert {h["name"]: h["change"] for h in result["holders"]} == {"Manager 1": "+0.0%", "Manager 2": "+300.0%"}
+    assert result["score"] > 0

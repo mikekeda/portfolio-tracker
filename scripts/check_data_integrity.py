@@ -18,7 +18,7 @@ import argparse
 
 from sqlalchemy import text
 
-from config import BENCHES, LOOKTHROUGH_MIN_EXPOSURE_GBP, VIX, logger
+from config import BENCHES, FORM13F_STALE_AFTER_DAYS, LOOKTHROUGH_MIN_EXPOSURE_GBP, VIX, logger
 from data import ETF_HOLDING_SOURCES, QQQ, SP500, STOCKS_ALIASES, STOCKS_DELISTED, WISESHEETS_NO_PE
 from scripts.update_data import get_session
 
@@ -35,9 +35,6 @@ STALE_PR_DAYS = 45
 # A successful Wisesheets scrape leaves a year-end forward-estimate key, so a
 # newest pes key this far in the past means the scrape has failed for months.
 STALE_PE_DAYS = 120
-# 13F is due 45 days after quarter end; past that plus a few days' grace, a manager still
-# behind the newest filed quarter has stopped filing rather than being late.
-STALE_13F_DAYS = 50
 # The refresh runs weekly; a gap past this means it stopped, whether or not
 # the index itself moved (an unchanged fetch still stamps updated_at).
 STALE_ETF_HOLDING_DAYS = 30
@@ -643,7 +640,7 @@ CHECKS: list[tuple[str, str, str, str]] = [
                CURRENT_DATE - c.quarter AS days_since_quarter_end
         FROM latest l CROSS JOIN consensus c
         WHERE l.latest_filed < c.quarter
-          AND CURRENT_DATE > c.quarter + :stale_13f_days
+          AND CURRENT_DATE >= c.quarter + :stale_13f_days
         ORDER BY l.latest_filed, l.name
         """,
     ),
@@ -686,7 +683,7 @@ def run_check(session, name: str, description: str, fix: str, sql: str) -> int:
     if ":sourced_etfs" in sql:
         params["sourced_etfs"] = [s for s, spec in ETF_HOLDING_SOURCES.items() if spec]
     if ":stale_13f_days" in sql:
-        params["stale_13f_days"] = STALE_13F_DAYS
+        params["stale_13f_days"] = FORM13F_STALE_AFTER_DAYS
     rows = session.execute(text(sql), params).all()
     if not rows:
         logger.info("PASS  %s", name)
