@@ -736,15 +736,20 @@ async def get_portfolio_summary(session: AsyncSession = Depends(get_db_session))
 
 @router.get("/api/portfolio/allocations")
 async def get_portfolio_allocations(session: AsyncSession = Depends(get_db_session)) -> dict[str, Any]:
-    """Get portfolio allocations by sector and country."""
-    # Get the latest portfolio snapshot
-    result = await session.execute(select(PortfolioDaily).order_by(PortfolioDaily.date.desc()).limit(1))
+    """Allocation breakdown from the latest snapshot that has one, dated by `as_of`."""
+    result = await session.execute(
+        select(PortfolioDaily)
+        .where(PortfolioDaily.sector_allocation.is_not(None))
+        .order_by(PortfolioDaily.date.desc())
+        .limit(1)
+    )
     latest_snapshot = result.scalars().first()
 
     if not latest_snapshot:
         return {"error": "No portfolio data available"}
 
     return {
+        "as_of": latest_snapshot.date.isoformat(),
         "sector_allocation": latest_snapshot.sector_allocation,
         "country_allocation": latest_snapshot.country_allocation,
         "currency_allocation": latest_snapshot.currency_allocation,

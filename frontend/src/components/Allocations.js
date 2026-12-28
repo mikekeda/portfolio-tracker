@@ -372,8 +372,9 @@ const Allocations = () => {
   // ── Chart helpers ───────────────────────────────────────────────────────────
 
   const getTopKeys = (prefix, limit = 8) => {
-    if (!chartData?.length) return [];
-    const latest = chartData[chartData.length - 1];
+    // A day whose breakdown failed has no keys, so rank by the last day that does.
+    const latest = chartData?.findLast(day => Object.keys(day).some(k => k.startsWith(prefix)));
+    if (!latest) return [];
     return Object.entries(latest)
       .filter(([k, v]) => k.startsWith(prefix) && typeof v === 'number' && !isNaN(v))
       .sort(([, a], [, b]) => b - a)
@@ -438,6 +439,9 @@ const Allocations = () => {
   if (error)   return <div className="page-fixed allocations-container"><div className="error">{error}</div></div>;
   if (!allocations) return <div className="page-fixed allocations-container"><div className="error">No allocation data available</div></div>;
 
+  const latestDay = chartData?.[chartData.length - 1]?.fullDate;
+  const breakdownIsOld = latestDay && allocations.as_of < latestDay;
+
   const maxSectorAlloc  = Math.max(...sectorRows.map(r => r.allocPct),  1);
   const maxCountryAlloc = Math.max(...countryRows.map(r => r.allocPct), 1);
   const maxSectorReturn  = Math.max(...sectorRows.map(r => Math.abs(r.returnPct  || 0)), 10);
@@ -452,6 +456,11 @@ const Allocations = () => {
   return (
     <div className="page-fixed allocations-container">
       <h2 className="alloc-page-title">Portfolio Allocations</h2>
+      {breakdownIsOld && (
+        <p className="alloc-old-breakdown" role="status">
+          Showing the breakdown from {allocations.as_of}. Newer days have none — check the update_data log.
+        </p>
+      )}
 
       {/* ── Summary cards ──────────────────────────────────────────────────── */}
       <div className="alloc-summary-cards">

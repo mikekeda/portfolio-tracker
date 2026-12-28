@@ -12,6 +12,16 @@
   margin: 0 0 20px 0;
 }
 
+.alloc-old-breakdown {
+  padding: 10px 14px;
+  margin: 0 0 20px;
+  font-size: 13px;
+  color: #92400e;
+  background: #fffbeb;
+  border: 1px solid #fcd34d;
+  border-radius: 8px;
+}
+
 /* ── Summary cards ───────────────────────────────────────────────────────────*/
 .alloc-summary-cards {
   display: grid;

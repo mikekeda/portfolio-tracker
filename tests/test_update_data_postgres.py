@@ -5,10 +5,11 @@ from datetime import date, datetime, timezone
 from unittest.mock import Mock
 
 import pandas as pd
+import pytest
 from sqlalchemy import create_engine, select, text
 from sqlalchemy.orm import Session, sessionmaker
 
-from models import HoldingDaily, Instrument, InstrumentYahoo, PricesDaily
+from models import HoldingDaily, Instrument, InstrumentYahoo, PortfolioDaily, PricesDaily
 from postgres_helpers import postgres_database
 from scripts import update_data as module
 
@@ -164,5 +165,188 @@ def test_quarter_refresh_preserves_failed_module_and_updates_broker_holding(monk
             holding = session.scalar(select(HoldingDaily))
             assert holding.quantity == 3 and holding.current_price == 12
             assert holding.date == date(2026, 9, 17)
+
+    run_in_database(check)
+
+
+ACCOUNT = {
+    "total": 1100.0,
+    "free": 60.0,
+    "pieCash": 30.0,
+    "blocked": None,
+    "ppl": 200.0,
+    "result": 5.0,
+    "invested": 800.0,
+}
+STOCK = {"quoteType": "EQUITY", "country": "United Kingdom", "sector": "Industrials"}
+
+
+def hold(session, instrument_id, symbol, info):
+    """A £505 holding today, with a Yahoo row unless `info` is None."""
+    stamp = datetime(2026, 9, 17)
+    session.add(
+        Instrument(
+            id=instrument_id,
+            t212_code=symbol,
+            yahoo_symbol=symbol,
+            name=symbol,
+            currency="GBX",
+            created_at=stamp,
+            updated_at=stamp,
+        )
+    )
+    session.flush()
+    if info is not None:
+        session.add(
+            InstrumentYahoo(
+                instrument_id=instrument_id,
+                info=info,
+                news=[],
+                updated_at=stamp,
+                **{
+                    key: {}
+                    for key in (
+                        "cashflow",
+                        "income_stmt",
+                        "balance_sheet",
+                        "earnings",
+                        "recommendations",
+                        "analyst_price_targets",
+                        "splits",
+                        "pes",
+                    )
+                },
+            )
+        )
+    session.add(
+        HoldingDaily(
+            instrument_id=instrument_id,
+            date=date(2026, 9, 17),
+            quantity=10,
+            avg_price=5000,
+            current_price=5050,
+            ppl=5,
+            fx_ppl=0,
+            updated_at=stamp,
+        )
+    )
+
+
+def portfolio_rows(engine):
+    with engine.connect() as connection:
+        return (
+            connection.execute(
+                text(
+                    "SELECT value, cash, invested, unrealised_profit, realised_profit, positions_total, "
+                    "positions_winning, country_allocation, sector_allocation, currency_allocation, etf_equity_split "
+                    "FROM portfolio_daily WHERE date = '2026-09-17'"
+                )
+            )
+            .mappings()
+            .all()
+        )
+
+
+def use_account(monkeypatch, engine, **changes):
+    monkeypatch.setattr(module, "datetime", Clock)
+    monkeypatch.setattr(
+        module, "_get_session_factory", lambda: sessionmaker(engine, autoflush=False, expire_on_commit=False)
+    )
+    monkeypatch.setattr(module, "request_json", Mock(return_value={**ACCOUNT, **changes}))
+
+
+@pytest.mark.parametrize(
+    "symbol, info",
+    [
+        ("NEWETF.L", {"quoteType": "ETF"}),  # not in data.py's tables yet
+        ("PARTIAL.L", {"country": "United Kingdom"}),  # Yahoo sent no quoteType
+        ("NEW.L", None),  # bought before its first Yahoo profile
+    ],
+    ids=["unknown-etf", "no-quote-type", "no-yahoo-row"],
+)
+def test_account_value_is_saved_even_when_one_holding_breaks_allocations(monkeypatch, symbol, info):
+    monkeypatch.setattr(Clock, "day", 17)
+
+    def check(engine):
+        use_account(monkeypatch, engine)
+        with Session(engine) as session:
+            hold(session, 1, "GOOD.L", STOCK)
+            hold(session, 2, symbol, info)
+            session.commit()
+
+        with pytest.raises((KeyError, AttributeError)):  # still loud: the task must be seen to fail
+            module.update_portfolio()
+
+        [row] = portfolio_rows(engine)
+        assert (row["value"], row["cash"], row["invested"]) == (1100, 90, 800)
+        assert (row["unrealised_profit"], row["realised_profit"]) == (200, 5)
+        assert (row["positions_total"], row["positions_winning"]) == (2, 2)
+        assert row["country_allocation"] is None and row["sector_allocation"] is None
+        assert row["currency_allocation"] is None and row["etf_equity_split"] is None
+
+    run_in_database(check)
+
+
+def test_later_run_updates_todays_snapshot_and_a_failure_keeps_its_allocations(monkeypatch):
+    monkeypatch.setattr(Clock, "day", 17)
+    everything = {
+        "country_allocation": {"United Kingdom": 50.0},
+        "sector_allocation": {"Industrials": 50.0},
+        "currency_allocation": {"GBP": 50.0},
+        "etf_equity_split": {"EQUITY": 50.0},
+    }
+
+    def check(engine):
+        with Session(engine) as session:
+            hold(session, 1, "GOOD.L", STOCK)
+            session.commit()
+
+        use_account(monkeypatch, engine)  # £505 of the £1,010 invested
+        module.update_portfolio()
+        [row] = portfolio_rows(engine)
+        assert row["value"] == 1100 and {key: row[key] for key in everything} == everything
+
+        with Session(engine) as session:
+            hold(session, 2, "NEW.L", None)
+            session.commit()
+        use_account(monkeypatch, engine, total=1200.0)
+        with pytest.raises(AttributeError):
+            module.update_portfolio()
+        [row] = portfolio_rows(engine)
+        assert row["value"] == 1200 and row["positions_total"] == 2
+        assert {key: row[key] for key in everything} == everything
+
+    run_in_database(check)
+
+
+def test_snapshot_stores_its_risk_metrics_and_leaves_other_days_alone(monkeypatch):
+    monkeypatch.setattr(Clock, "day", 17)
+    monkeypatch.setattr(
+        module, "calculate_portfolio_risk_metrics", lambda *args: {"sharpe": 1.1, "sortino": 2.2, "beta": 0.9}
+    )
+    yesterday = {
+        "value": 1000.0,
+        "country_allocation": {"Japan": 100.0},
+        "sector_allocation": {"Energy": 100.0},
+        "currency_allocation": {"JPY": 100.0},
+        "etf_equity_split": {"ETF": 100.0},
+    }
+
+    def check(engine):
+        with Session(engine) as session:
+            hold(session, 1, "GOOD.L", STOCK)
+            session.add(
+                PortfolioDaily(
+                    date=date(2026, 9, 16), unrealised_profit=0, realised_profit=0, cash=0, invested=1000, **yesterday
+                )
+            )
+            session.commit()
+        use_account(monkeypatch, engine)
+        module.update_portfolio()
+        with Session(engine) as session:
+            before, today = session.scalars(select(PortfolioDaily).order_by(PortfolioDaily.date)).all()
+            assert {key: getattr(before, key) for key in yesterday} == yesterday
+            assert (today.sharpe_ratio, today.sortino_ratio, today.beta) == (1.1, 2.2, 0.9)
+            assert today.country_allocation == {"United Kingdom": 50.0}
 
     run_in_database(check)

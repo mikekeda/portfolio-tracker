@@ -21,7 +21,7 @@ from curl_cffi import CurlError
 import yfinance as yf  # type: ignore[import-untyped]
 from yfinance.exceptions import YFException  # type: ignore[import-untyped]
 from dateutil.relativedelta import relativedelta
-from sqlalchemy import case, create_engine, or_, select
+from sqlalchemy import case, create_engine, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert  # Added for bulk upsert
 from sqlalchemy.orm import Session, selectinload, sessionmaker
 from sqlalchemy.sql import func
@@ -160,10 +160,19 @@ DB_CHUNK_ROWS = 5000
 
 _BAD_NUMERIC_STRINGS = frozenset({"infinity", "-infinity", "inf", "-inf", "nan"})
 
-# Static company facts from Yahoo's asset-profile module, which drops out of
-# otherwise-healthy responses taking all of them at once. Carried forward, not cleared.
+# Static facts Yahoo intermittently drops from otherwise-healthy responses.
+# Carried forward, not cleared.
 _PROFILE_FIELDS = frozenset(
-    {"sector", "industry", "country", "longBusinessSummary", "financialCurrency", "website", "fullTimeEmployees"}
+    {
+        "sector",
+        "industry",
+        "country",
+        "longBusinessSummary",
+        "financialCurrency",
+        "website",
+        "fullTimeEmployees",
+        "quoteType",
+    }
 )
 
 
@@ -315,12 +324,12 @@ def request_json(url: str, headers: dict[str, str], retries: int = REQUEST_RETRY
 
 
 def _blank(value: Any) -> bool:
-    """Whether a profile field carries no usable value: absent, null or empty text.
+    """Whether a profile field carries no usable value: absent, null, empty text or "NONE".
 
-    Yahoo degrades both ways — FISV lost the keys outright, Leonardo's German
-    listing kept `sector` as an empty string.
+    Yahoo degrades every way — FISV lost the keys outright, Leonardo's German
+    listing kept `sector` as an empty string, MMC got `quoteType` "NONE".
     """
-    return value is None or (isinstance(value, str) and not value.strip())
+    return value is None or (isinstance(value, str) and value.strip() in ("", "NONE"))
 
 
 def _preserve_profile(cached: dict[str, Any], fresh: dict[str, Any], symbol: str) -> dict[str, Any]:
@@ -1231,7 +1240,11 @@ def get_portfolio_allocation(
 
 
 def update_portfolio():
-    """Update portfolio."""
+    """Save today's account snapshot, then its allocation breakdown.
+
+    A holding that cannot be classified raises only after the account figures are
+    committed; the allocation columns then keep whatever they held before the run.
+    """
     logger.info("Fetching account cash from Trading212 API")
     snapshot_date = datetime.now(TIMEZONE).date()
     url = "https://live.trading212.com/api/v0/equity/account/cash"
@@ -1248,53 +1261,38 @@ def update_portfolio():
     )
 
     with get_session() as session:
-        # Check if snapshot already exists for this date
-        existing_snapshot = session.query(PortfolioDaily).filter(PortfolioDaily.date == snapshot_date).first()
-        allocations = get_portfolio_allocation(session, portfolio_from_api["total"] - cash, snapshot_date)
         risk_metrics = calculate_portfolio_risk_metrics(session, snapshot_date)
-
-        # Calculate positions stats
         holdings = session.query(HoldingDaily).filter(HoldingDaily.date == snapshot_date).all()
-        positions_total = len(holdings)
-        positions_winning = sum(1 for h in holdings if h.ppl > 0)
 
-        if existing_snapshot:
-            # Update existing snapshot
-            existing_snapshot.value = portfolio_from_api["total"]
-            existing_snapshot.unrealised_profit = portfolio_from_api["ppl"]
-            existing_snapshot.realised_profit = portfolio_from_api["result"]
-            existing_snapshot.cash = cash
-            existing_snapshot.invested = portfolio_from_api["invested"]
-            existing_snapshot.country_allocation = allocations["country"]
-            existing_snapshot.sector_allocation = allocations["sector"]
-            existing_snapshot.currency_allocation = allocations["currency"]
-            existing_snapshot.etf_equity_split = allocations["etf_equity"]
-            existing_snapshot.sharpe_ratio = risk_metrics["sharpe"]
-            existing_snapshot.sortino_ratio = risk_metrics["sortino"]
-            existing_snapshot.beta = risk_metrics["beta"]
-            existing_snapshot.positions_total = positions_total
-            existing_snapshot.positions_winning = positions_winning
-            existing_snapshot.updated_at = datetime.now(TIMEZONE)
-        else:
-            # Create new snapshot
-            snapshot = PortfolioDaily(
-                date=snapshot_date,
-                value=portfolio_from_api["total"],
-                unrealised_profit=portfolio_from_api["ppl"],
-                realised_profit=portfolio_from_api["result"],
-                cash=cash,
-                invested=portfolio_from_api["invested"],
+        snapshot = session.query(PortfolioDaily).filter(PortfolioDaily.date == snapshot_date).first()
+        if snapshot is None:
+            snapshot = PortfolioDaily(date=snapshot_date)
+            session.add(snapshot)
+        snapshot.value = portfolio_from_api["total"]
+        snapshot.unrealised_profit = portfolio_from_api["ppl"]
+        snapshot.realised_profit = portfolio_from_api["result"]
+        snapshot.cash = cash
+        snapshot.invested = portfolio_from_api["invested"]
+        snapshot.sharpe_ratio = risk_metrics["sharpe"]
+        snapshot.sortino_ratio = risk_metrics["sortino"]
+        snapshot.beta = risk_metrics["beta"]
+        snapshot.positions_total = len(holdings)
+        snapshot.positions_winning = sum(1 for h in holdings if h.ppl > 0)
+        snapshot.updated_at = datetime.now(TIMEZONE)
+
+    # Separate transaction: Trading212 cannot replay a missed day, so bad Yahoo data must not cost it.
+    with get_session() as session:
+        allocations = get_portfolio_allocation(session, portfolio_from_api["total"] - cash, snapshot_date)
+        session.execute(
+            update(PortfolioDaily)
+            .where(PortfolioDaily.date == snapshot_date)
+            .values(
                 country_allocation=allocations["country"],
                 sector_allocation=allocations["sector"],
                 currency_allocation=allocations["currency"],
                 etf_equity_split=allocations["etf_equity"],
-                sharpe_ratio=risk_metrics["sharpe"],
-                sortino_ratio=risk_metrics["sortino"],
-                beta=risk_metrics["beta"],
-                positions_total=positions_total,
-                positions_winning=positions_winning,
             )
-            session.add(snapshot)
+        )
 
 
 def calculate_portfolio_risk_metrics(session: Session, snapshot_date: date) -> dict[str, Optional[float]]:
