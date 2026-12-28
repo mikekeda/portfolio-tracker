@@ -4,6 +4,8 @@ Focused on `effective_bets`: the metric it replaces (inverse Herfindahl of risk
 contributions) passed every plausible smoke test while being blind to
 correlation, so the cases here are chosen to separate the two.
 
+Shrinkage is checked for what it is for: landing closer to a covariance that is known.
+
 Needs numpy/scipy — unlike tests/test_agent_constraints.py this cannot run on
 bare stdlib.
 """
@@ -82,3 +84,18 @@ def test_singular_covariance_does_not_nan():
     bets = effective_bets(cov, _equal_weights(6))
     assert math.isfinite(bets)
     assert bets >= 1.0
+
+
+def test_shrinkage_brings_a_short_noisy_sample_closer_to_the_true_covariance():
+    rng, size = np.random.default_rng(0), 20
+    volatility = np.linspace(0.005, 0.03, size)
+    truth = np.outer(volatility, volatility) * (0.3 + 0.7 * np.eye(size))  # every pair correlated 0.3
+    improvement = []
+    for _ in range(20):
+        returns = rng.multivariate_normal(np.zeros(size), truth, 60)
+        shrunk, intensity = ledoit_wolf_cov(returns)
+        assert 0 < intensity <= 1
+        sample = np.cov(returns.T, ddof=0)
+        assert np.diag(shrunk) == pytest.approx(np.diag(sample))  # only correlations are pulled together
+        improvement.append(np.linalg.norm(shrunk - truth) / np.linalg.norm(sample - truth))
+    assert np.mean(improvement) < 0.9

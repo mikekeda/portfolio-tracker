@@ -294,14 +294,10 @@ def update_returns(rebuild: bool = False) -> None:
         written = len(updates)
 
         for row in updates:
-            update_values = {"mwrr": row["_mwrr"], "twrr": row["_twrr"]}
-            if row["_alpha"] is not None:
-                update_values["jensens_alpha"] = row["_alpha"]
-
             session.execute(
                 update(PortfolioDaily)
                 .where(PortfolioDaily.date == row["_date"])
-                .values(**update_values)
+                .values(mwrr=row["_mwrr"], twrr=row["_twrr"], jensens_alpha=row["_alpha"])
             )
         if updates:
             session.commit()

@@ -37,13 +37,6 @@ const getSortinoColor = (sortino) => {
   return '';
 };
 
-// Helper function to get Beta color
-const getBetaColor = (beta) => {
-  if (beta < 0.9) return 'negative';
-  if (beta > 1.3) return 'positive';
-  return '';
-};
-
 // Helper function to get VIX color
 const getVIXColor = (vix) => {
   if (vix > 25) return 'positive';
@@ -1105,7 +1098,7 @@ const Dashboard = () => {
                 <ChartIcon />
               </button>
               <h3>Beta</h3>
-              <p className={`value ${getBetaColor(summary.beta)}`}>
+              <p className="value">
                 {summary.beta.toFixed(2)}
               </p>
             </div>

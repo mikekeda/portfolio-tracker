@@ -104,7 +104,7 @@ async def get_projection_inputs(
         )
     ).first()
 
-    # Beta needs a year of history, so it lags TWRR onto the series by ~21 rows.
+    # Beta starts a few weeks after TWRR, so each is read from its own newest row.
     beta_row = (
         await session.execute(
             select(PortfolioDaily.beta)

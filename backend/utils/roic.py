@@ -149,13 +149,15 @@ def get_roic(
 
     Prefers statement-based calculation (NOPAT / Invested Capital) using
     balance_sheet and income_stmt. Falls back to info-based proxy if missing.
+    None when the statements show zero or negative invested capital.
     """
     if balance_sheet and income_stmt:
         try:
             for bs, is_stmt in _paired_periods(balance_sheet, income_stmt):
-                roic = _roic_for_period(bs, is_stmt)
-                if roic is not None:
-                    return roic
+                capital = _invested_capital(bs)
+                # Without positive capital the ratio is undefined, and the proxy would invent one.
+                if capital is not None and (capital <= 0 or _nopat(is_stmt) is not None):
+                    return _roic_for_period(bs, is_stmt)
                 break
         except (TypeError, ValueError, KeyError, ZeroDivisionError):
             pass  # Fall back to info-based proxy if statements are malformed

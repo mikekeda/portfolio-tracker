@@ -154,6 +154,10 @@ PRICE_OVERLAP_DAYS = 7
 # Rows a refetch hasn't restated by then never will be, so stop the daily full-history download.
 SPLIT_REFETCH_DAYS = 14
 
+# Sessions per return when measuring beta. The benchmark closes before the US market and books late
+# moves a session later; weekly returns cut that error to about a fifth of the same-day one.
+BETA_RETURN_SESSIONS = 5
+
 # PostgreSQL caps a statement at 65535 bind parameters and a price row binds 9,
 # so anything past ~7200 rows per INSERT is rejected outright.
 DB_CHUNK_ROWS = 5000
@@ -1297,7 +1301,7 @@ def update_portfolio():
 
 def calculate_portfolio_risk_metrics(session: Session, snapshot_date: date) -> dict[str, Optional[float]]:
     """
-    Sharpe, Sortino and Beta on a cash-flow-neutral daily return series.
+    Sharpe and Sortino on cash-flow-neutral daily returns, and beta on weekly ones.
 
     Raw ``PortfolioDaily.value.pct_change()`` treats a deposit as a daily
     return (a £10k top-up on a £70k book shows as +14%). Those spikes inflate
@@ -1383,9 +1387,7 @@ def calculate_portfolio_risk_metrics(session: Session, snapshot_date: date) -> d
         else None
     )
 
-    # 5. Beta: benchmark (SPY) daily returns aligned to the portfolio dates.
-    #    Benchmark trades on weekdays only, so ffill from benchmark onto the
-    #    portfolio's calendar-day index and inner-join on shared dates.
+    # 5. Beta on overlapping weekly returns, sampled on the benchmark's trading days.
     benchmark_prices = (
         session.query(PricesDaily.date, PricesDaily.adj_close_price)
         .filter(PricesDaily.symbol == SPY, PricesDaily.date >= start_date, PricesDaily.date <= snapshot_date)
@@ -1394,10 +1396,11 @@ def calculate_portfolio_risk_metrics(session: Session, snapshot_date: date) -> d
     )
     beta: Optional[float] = None
     if len(benchmark_prices) >= 2:
-        benchmark_df = pd.DataFrame(benchmark_prices, columns=["date", "price"]).set_index("date")
-        bench_aligned = benchmark_df["price"].reindex(pd.Index(portfolio_dates), method="ffill")
-        bench_returns = bench_aligned.pct_change().dropna()
-        joined = pd.concat([returns_s.rename("p"), bench_returns.rename("b")], axis=1).dropna()
+        benchmark = pd.DataFrame(benchmark_prices, columns=["date", "price"]).set_index("date")["price"]
+        wealth = (1.0 + returns_s).cumprod().reindex(benchmark.index)
+        joined = pd.DataFrame(
+            {"p": wealth.pct_change(BETA_RETURN_SESSIONS), "b": benchmark.pct_change(BETA_RETURN_SESSIONS)}
+        ).dropna()
         if len(joined) >= 20:
             covariance = joined["p"].cov(joined["b"])
             variance = cast(float, joined["b"].var())
