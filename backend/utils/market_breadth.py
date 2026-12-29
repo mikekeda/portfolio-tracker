@@ -39,9 +39,9 @@ def rolled_breadth_series(rows: list[Any], window: int = BREADTH_ROLLING_WINDOW)
 
 async def compute_live_rolling_breadth(
     session: AsyncSession,
-    live_raw: float,
+    live_raw: float | None,
     window: int = BREADTH_ROLLING_WINDOW,
-) -> float:
+) -> float | None:
     """Rolling mean of stored weekday raw breadth plus today's live reading."""
     today = datetime.now(TIMEZONE).date()
     result = await session.execute(

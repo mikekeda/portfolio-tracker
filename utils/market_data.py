@@ -24,6 +24,11 @@ SSL_CONTEXT = ssl.create_default_context(cafile=certifi.where())
 # These calls run inside page loads; past this the page renders without the value.
 HTTP_TIMEOUT = aiohttp.ClientTimeout(total=10)
 
+# Long enough to hold two sessions around any holiday weekend.
+BREADTH_LOOKBACK_DAYS = 10
+# A day is a session once more than this share of the index has a close; below that it is still loading.
+MIN_SESSION_COVERAGE = 0.5
+
 
 def market_http_session() -> aiohttp.ClientSession:
     """HTTP session for API-time upstream fetches: verified TLS, bounded wait, HTTP errors raised."""
@@ -383,35 +388,32 @@ async def gen_sp500_symbols(session: aiohttp.ClientSession) -> list[str]:
     return results
 
 
-async def gen_market_breadth_indicator(db_session: AsyncSession) -> float:
-    """Daily S&P 500 breadth: fraction of names up minus fraction down vs the prior session."""
-    start_date = datetime.now(TIMEZONE).date() - timedelta(days=4)
+async def gen_market_breadth_indicator(db_session: AsyncSession) -> Optional[float]:
+    """Daily S&P 500 breadth: fraction of names up minus fraction down vs the prior session.
 
-    prices_result = await db_session.execute(
-        select(PricesDaily.symbol, PRICE_COLUMN)
-        .where(PricesDaily.symbol.in_(SP500), PricesDaily.date >= start_date)
-        .order_by(PricesDaily.symbol, PricesDaily.date.desc())
+    None when fewer than two sessions are stored.
+    """
+    start_date = datetime.now(TIMEZONE).date() - timedelta(days=BREADTH_LOOKBACK_DAYS)
+
+    result = await db_session.execute(
+        select(PricesDaily.symbol, PricesDaily.date, PRICE_COLUMN).where(
+            PricesDaily.symbol.in_(SP500), PricesDaily.date >= start_date
+        )
     )
-    prices: defaultdict[str, list[float]] = defaultdict(list)
-    for row in prices_result:
-        prices[row.symbol].append(row.price)
+    closes: defaultdict[date, dict[str, float]] = defaultdict(dict)
+    for row in result:
+        closes[row.date][row.symbol] = row.price
 
-    advance = 0
-    decline = 0
-    missing = []
+    sessions = sorted(day for day, prices in closes.items() if len(prices) > len(SP500) * MIN_SESSION_COVERAGE)
+    if len(sessions) < 2:
+        logger.warning("Market breadth needs 2 sessions, found %d since %s", len(sessions), start_date)
+        return None
 
-    for ticker in SP500:
-        series = prices.get(ticker, [])
-        if len(series) < 2:
-            missing.append(ticker)
-            continue
+    previous, latest = closes[sessions[-2]], closes[sessions[-1]]
+    compared = previous.keys() & latest.keys()
+    missing = [symbol for symbol in SP500 if symbol not in compared]
+    logger.info("Market breadth: %s vs %s, %d stocks missing: %s", sessions[-1], sessions[-2], len(missing), missing)
 
-        if series[0] > series[1]:
-            advance += 1
-        elif series[0] < series[1]:
-            decline += 1
-
-    if missing:
-        logger.info("%d stocks are missing: %s", len(missing), missing)
-
-    return (advance - decline) / len(SP500)
+    advance = sum(latest[symbol] > previous[symbol] for symbol in compared)
+    decline = sum(latest[symbol] < previous[symbol] for symbol in compared)
+    return (advance - decline) / len(compared)
