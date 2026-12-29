@@ -242,7 +242,7 @@ def update_returns(rebuild: bool = False) -> None:
             .order_by(PricesDaily.date)
         ).all()
 
-        bench_df = pd.DataFrame(bench_prices, columns=["date", "price"]).set_index("date") if bench_prices else None
+        benchmark = pd.Series({row.date: row.adj_close_price for row in bench_prices}) if bench_prices else None
 
         betas = dict(session.execute(
             select(PortfolioDaily.date, PortfolioDaily.beta)
@@ -265,7 +265,7 @@ def update_returns(rebuild: bool = False) -> None:
             beta = betas.get(snap_date)
             days_from_inception = (snap_date - inception).days
 
-            if bench_df is not None and beta is not None and days_from_inception >= 365:
+            if benchmark is not None and beta is not None and days_from_inception >= 365:
                 lookback_target = snap_date - timedelta(days=365)
                 lb_idx = twrr_series.index.get_indexer([lookback_target], method="nearest")[0]
                 lookback_date = twrr_series.index[lb_idx]
@@ -280,8 +280,8 @@ def update_returns(rebuild: bool = False) -> None:
                     if actual_window > 0 and cum_lb > 0:
                         trailing_portfolio = (cum_now / cum_lb) ** (DAYS_PER_YEAR / actual_window) - 1
 
-                        bench_now = float(bench_df.iloc[bench_df.index.get_indexer([snap_date], method="nearest")[0]]["price"])
-                        bench_lb = float(bench_df.iloc[bench_df.index.get_indexer([lookback_date], method="nearest")[0]]["price"])
+                        # Last known close: the nearest one can be Monday's when the snapshot is Sunday's.
+                        bench_lb, bench_now = benchmark.asof([lookback_date, snap_date])
 
                         if bench_lb > 0:
                             bench_annual = (bench_now / bench_lb) ** (DAYS_PER_YEAR / actual_window) - 1
