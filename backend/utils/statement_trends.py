@@ -19,6 +19,8 @@ TREND_QUARTERS = 4
 # Below two YoY pairs the average is just one comparison, which `revenue_growth`
 # already carries.
 MIN_YOY_PAIRS = 2
+# 18 months: a year, plus the six months AIM companies have to publish the next one.
+MAX_ANNUAL_AGE_DAYS = 550
 
 
 def most_recent_quarter(info: dict[str, Any]) -> Optional[date]:
@@ -36,6 +38,11 @@ def newer_quarter(info: dict[str, Any], report_date: date) -> Optional[date]:
     """End of the newest quarter Yahoo has results for, if it is later than `report_date`."""
     quarter = most_recent_quarter(info)
     return quarter if quarter and quarter > report_date else None
+
+
+def is_current_year(year_end: str, as_of: Optional[date] = None) -> bool:
+    """Whether annual figures to `year_end` are recent enough to show as current on `as_of` (default today)."""
+    return ((as_of or date.today()) - date.fromisoformat(year_end)).days <= MAX_ANNUAL_AGE_DAYS
 
 
 def sorted_periods(statement: Optional[dict[str, Any]]) -> list[str]:

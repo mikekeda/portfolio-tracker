@@ -14,6 +14,7 @@ from datetime import date
 from typing import Any, Optional, TypedDict
 
 from backend.utils.fcf import operating_cashflow
+from backend.utils.statement_trends import is_current_year
 
 # Human-readable check labels — these strings end up in the Holdings tooltip
 # (as `✓`, `✗` or `n/a {label}`) and the Stock page breakdown, so keep them
@@ -82,15 +83,19 @@ def get_piotroski_f_score(
     cashflow: Optional[dict[str, Any]],
     balance_sheet: Optional[dict[str, Any]],
     income_stmt: Optional[dict[str, Any]],
+    as_of: Optional[date] = None,
 ) -> Optional[FScoreResult]:
     """Compute the 9-component Piotroski F-Score.
 
-    Returns None without two full fiscal years in a row (e.g. ETFs). Otherwise
-    returns the number of checks passed, a per-check breakdown (None where the
-    data is missing) and the two `years` compared, newest first.
+    Returns None without two full fiscal years in a row (e.g. ETFs), or when the
+    newest is out of date on `as_of` (default today). Otherwise returns the number
+    of checks passed, a per-check breakdown (None where the data is missing) and
+    the two `years` compared, newest first.
     """
     years = _full_years(balance_sheet, income_stmt)[:2]
-    if len(years) < 2 or (date.fromisoformat(years[0]) - date.fromisoformat(years[1])).days > MAX_YEAR_DAYS:
+    if len(years) < 2 or not is_current_year(years[0], as_of):
+        return None
+    if (date.fromisoformat(years[0]) - date.fromisoformat(years[1])).days > MAX_YEAR_DAYS:
         return None
 
     cur, prev = years

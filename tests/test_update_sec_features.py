@@ -32,9 +32,11 @@ def annual_facts(profits):
 
 
 def test_a_filer_that_stops_tagging_net_income_has_no_score():
-    def score(profits):
-        return module._f_score_split_safe(annual_facts(profits), None, as_of=date(2026, 6, 30))
+    def score(profits, as_of=date(2026, 6, 30)):
+        return module._f_score_split_safe(annual_facts(profits), None, as_of=as_of)
 
     # A profit, and a better return on the same assets.
     assert score({2022: 40, 2023: 50, 2024: 60, 2025: 70}) == 2
     assert score({2022: 40, 2023: 50}) is None
+    # On a past day, the years filed by then are the current ones.
+    assert score({2022: 40, 2023: 50}, as_of=date(2024, 6, 30)) == 2

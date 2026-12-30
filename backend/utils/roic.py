@@ -1,7 +1,8 @@
 """ROIC helper utilities."""
 
-from itertools import dropwhile
 from typing import Any, Iterator, Optional
+
+from backend.utils.statement_trends import is_current_year
 
 DEFAULT_TAX_RATE = 0.25
 MAX_TAX_RATE = 0.5
@@ -61,9 +62,11 @@ def _paired_periods(
 def _annual_pairs(
     balance_sheet: dict[str, Any], income_stmt: dict[str, Any]
 ) -> Iterator[tuple[dict[str, Any], dict[str, Any]]]:
-    """Statement pairs from the newest year whose balance sheet is filled in."""
-    # Yahoo can list a new year weeks before its figures.
-    return dropwhile(lambda pair: _invested_capital(pair[0]) is None, _paired_periods(balance_sheet, income_stmt))
+    """Statement pairs from the newest year whose balance sheet is filled in; none if that year is out of date."""
+    # Yahoo can list a new year weeks before its figures, or never fill it in.
+    newest = max((d for d, row in balance_sheet.items() if _invested_capital(row) is not None), default=None)
+    if newest and is_current_year(newest):
+        yield from _paired_periods({d: row for d, row in balance_sheet.items() if d <= newest}, income_stmt)
 
 
 def _nopat(is_stmt: dict[str, Any]) -> Optional[float]:

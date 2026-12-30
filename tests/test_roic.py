@@ -1,5 +1,7 @@
 """Annual ROIC: after-tax operating profit over the capital invested in the business, worked by hand."""
 
+from datetime import date
+
 import pytest
 
 from backend.utils.roic import get_roic, get_roic_history
@@ -117,6 +119,22 @@ def test_a_new_year_without_a_balance_sheet_yet_leaves_roic_at_the_last_full_yea
     profits = dict.fromkeys(YEARS, PROFIT_200_TAXED_20) | {"2026-12-31": {"Total Revenue": 443}}
     assert get_roic(SUMMARY, sheets, profits) == pytest.approx(16)
     assert get_roic_history(sheets, profits) == pytest.approx([16, 16, 16])
+
+
+@pytest.mark.parametrize(
+    "today, roic, history",
+    [
+        (date(2027, 6, 30), 16, [16, 16, 16]),
+        # Yahoo's summary: 900 less 25% tax, on 400 of debt and 800 of equity less 200 of cash.
+        (date(2027, 7, 31), 67.5, []),
+    ],
+)
+def test_the_last_full_year_counts_for_18_months(set_today, today, roic, history):
+    set_today(today)
+    sheets = dict.fromkeys(YEARS, CAPITAL_1000) | {"2026-12-31": {"Ordinary Shares Number": 78}}
+    profits = dict.fromkeys(YEARS, PROFIT_200_TAXED_20)
+    assert get_roic(SUMMARY, sheets, profits) == pytest.approx(roic)
+    assert get_roic_history(sheets, profits) == pytest.approx(history)
 
 
 def test_a_gap_between_years_still_breaks_the_three_year_record():

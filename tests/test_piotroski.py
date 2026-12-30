@@ -1,3 +1,5 @@
+from datetime import date
+
 import pytest
 
 from backend.utils.piotroski import get_piotroski_f_score
@@ -110,11 +112,52 @@ def test_checks_a_bank_cannot_be_given_are_unknown_not_failed():
     ]
 
 
-def test_years_further_apart_are_not_year_on_year():
-    def without_2024(statement):
-        return {"2023-10-31": statement["2024-10-31"], "2025-10-31": statement["2025-10-31"]}
+# One year unchanged from the next, except as each case says.
+YEAR_INCOME = {"Net Income": 50, "Total Revenue": 300}
+YEAR_BALANCE = {"Total Assets": 500, "Long Term Debt": 100, "Ordinary Shares Number": 100}
 
-    assert get_piotroski_f_score(AVGO_CASHFLOW, without_2024(AVGO_BALANCE), without_2024(AVGO_INCOME)) is None
+
+@pytest.mark.parametrize(
+    "check, income, balance, passes",
+    [
+        ("Net income > 0", {"Net Income": 0}, {}, False),
+        ("No net share issuance", {}, {}, True),
+        # Debt grows from 100 to 110, but falls from 20% to 11% of assets.
+        ("Long-term debt / assets decreasing", {}, {"Total Assets": 1000, "Long Term Debt": 110}, True),
+        # Profit grows from 50 to 60, but falls from 10% to 6% of assets.
+        ("ROA increasing YoY", {"Net Income": 60}, {"Total Assets": 1000}, False),
+    ],
+)
+def test_checks_at_their_edge(check, income, balance, passes):
+    result = get_piotroski_f_score(
+        None,
+        {"2024-12-31": YEAR_BALANCE, "2025-12-31": YEAR_BALANCE | balance},
+        {"2024-12-31": YEAR_INCOME, "2025-12-31": YEAR_INCOME | income},
+    )
+    assert result["details"][check] is passes
+
+
+@pytest.mark.parametrize(
+    "earlier, later, scored",
+    [
+        # Broadcom's 53-week 2024 ended on 3 November, 371 days after its 2023.
+        ("2023-10-29", "2024-11-03", True),
+        # Red Cat moved its year end; Yahoo has no profit for the eight months in between.
+        ("2024-04-30", "2025-12-31", False),
+    ],
+    ids=["53-weeks", "months-missing"],
+)
+def test_only_years_in_a_row_are_compared(earlier, later, scored):
+    income, balance = {earlier: YEAR_INCOME, later: YEAR_INCOME}, {earlier: YEAR_BALANCE, later: YEAR_BALANCE}
+    result = get_piotroski_f_score(None, balance, income, as_of=date(2025, 12, 31))
+    assert (result is not None) is scored
+
+
+@pytest.mark.parametrize("today, scored", [(date(2027, 4, 30), True), (date(2027, 5, 31), False)])
+def test_a_year_is_scored_for_18_months(set_today, today, scored):
+    set_today(today)
+    result = get_piotroski_f_score(AVGO_CASHFLOW, AVGO_BALANCE, AVGO_INCOME | {"2026-10-31": AVGO_HALF_FILLED})
+    assert (result is not None) is scored
 
 
 def test_one_full_year_cannot_be_scored():
