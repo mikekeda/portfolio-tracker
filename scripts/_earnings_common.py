@@ -51,6 +51,7 @@ ReportType = Literal[
     "RNS-INTERIM",
     "RNS-FINAL",
     "RNS-PRELIM",
+    "RNS-RESULTS",
     "RNS-ANNUAL",
     "RNS-TRADING",
     "PR",
@@ -296,7 +297,8 @@ on a compounder with an intact moat is not an `avoid`.
    disclosure (10-Q, 10-K, 20-F, 40-F, 6-K results, RNS half-year/final/preliminary/
    annual results, RNS trading updates with revenue figures). False for governance/
    capital-action filings (board changes, dividend declarations alone, share
-   buybacks, director shareholdings, holdings notifications, Form 8.3/8.5).
+   buybacks, director shareholdings, holdings notifications, Form 8.3/8.5) and
+   for notices that only say where results can be found.
    When False, populate the rest of the fields with safe defaults and a 1-line
    summary explaining why this is not an earnings report.
 

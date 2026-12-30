@@ -8,8 +8,8 @@ Coverage model — "latest-real, forward-looking":
     newest-first and processes the first that passes every gate. Older
     candidates already in the DB short-circuit the loop.
   * Three filters protect the LLM from non-results disclosures:
-      1. Headline classifier (matches Interim / Preliminary / Final /
-         Full Year / Annual / Trading Update; rejects PDMR Shareholding,
+      1. Headline classifier (matches Interim / Preliminary / Final / Annual /
+         Trading Update / other results with a period; rejects PDMR Shareholding,
          Holding(s) in Company, Form 8.3/8.5, Transaction in Own Shares).
       2. Body size gate (``MIN_BODY_CHARS``) rejects publication-notice
          stubs ("Annual Report has been published…") before the LLM call.
@@ -35,12 +35,12 @@ HSBA, STAN, SMT., JD.) push the latest earnings off page 1.
 import argparse
 import re
 from collections import Counter
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from time import perf_counter, sleep
 
 import requests
 from bs4 import BeautifulSoup
-from sqlalchemy import Date, cast, func, or_, select
+from sqlalchemy import func, select
 from sqlalchemy.sql import text as sql_text
 
 from config import logger
@@ -48,7 +48,6 @@ from data import ETC_SYMBOLS, STOCKS_DELISTED
 from models import EarningsReport, HoldingDaily, Instrument, InstrumentYahoo
 from scripts._earnings_common import (
     DATA_DIR,
-    PR_REPORT_TYPE,
     extract_text_from_html,
     summarize_with_llm,
 )
@@ -66,19 +65,17 @@ INVESTEGATE_COMPANY_URL = INVESTEGATE_BASE + "/company/{tidm}"
 # Per-instrument listing-page cap. Walked lazily — page N+1 only fetched when
 # pages 1..N yielded no save and no DB hit. ~50 rows/page; high-churn names
 # (BARC, HSBA) need many pages because daily 8.3/8.5/buyback RNS dominate.
-MAX_LISTING_PAGES = 10
+MAX_LISTING_PAGES = 40
+# Half-yearly reporters leave up to seven months between results; anything older isn't their latest.
+MAX_ANNOUNCEMENT_AGE_DAYS = 210
 
 # Throttle between paginated fetches inside one instrument; instrument-level
 # politeness is handled by the 1s sleep in the driver.
 INVESTEGATE_PAGE_DELAY = 0.3
 
-# Plain-text body size below which we treat the announcement as a stub (e.g.
-# "Annual Report has been published, available at https://…" publication
-# notices) and skip without calling the LLM. Observed sizes:
-#   - real Interim/Final/Prelim/Annual press releases: 50–170 KB
-#   - publication-notice stubs: 4–7 KB
-# 15 KB sits comfortably between them.
-MIN_BODY_CHARS = 15000
+# Below this an announcement is only a notice ("Annual Report has been published…"),
+# skipped without an LLM call. Most notices stay under 4,300 characters; results start near 7,800.
+MIN_BODY_CHARS = 5000
 
 # Outcome tags returned by get_uk_earnings_report and tallied for the run-end
 # summary. Mutually exclusive — exactly one is returned per call.
@@ -111,28 +108,27 @@ NON_EARNINGS_LISTINGS = ETC_SYMBOLS | frozenset({
 # even though they are sometimes stubs — the size gate above weeds out the
 # stubs while still letting through the genuine annual document where it is
 # the actual filing.
-HEADLINE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("INTERIM", re.compile(r"\b(half[- ]year(?:ly)?|interim\s+(?:results|statement|report))\b", re.IGNORECASE)),
-    ("PRELIM", re.compile(r"\b(prelim(?:inary)?\s+results)\b", re.IGNORECASE)),
-    ("FINAL", re.compile(r"\bfinal\s+results\b", re.IGNORECASE)),
-    # Full-year press releases used by AZN, GSK, SHEL, BP, RIO, etc. that were
-    # not caught by FINAL/PRELIM/ANNUAL — added 2026-04 after first dry-run.
+HEADLINE_PATTERNS: tuple[tuple[str, str], ...] = (
+    ("INTERIM", r"\b(half[- ]year(?:ly)?|interim\s+(?:management\s+)?(?:results|statement|report))\b"),
+    ("PRELIM", r"\b(prelim(?:inary)?\s+results)\b"),
+    ("FINAL", r"\bfinal\s+results\b"),
+    ("ANNUAL", r"\bannual\s+(?:report|results|financial\s+report)\b"),
+    ("TRADING", r"\b(trading\s+(?:update|statement)|q[1-4]\s+trading|quarterly\s+update)\b"),
+    # Any other results that name a period; the site cuts long headlines ("… NINE MONTHS UN...").
     (
-        "FULLYEAR",
-        re.compile(
-            r"\b(full[- ]?year\s+results|q[1-4]\s+and\s+full[- ]?year\s+results|fourth\s+quarter\s+(?:and\s+)?(?:full[- ]?year\s+)?results)\b",
-            re.IGNORECASE,
-        ),
+        "RESULTS",
+        r"^(?!.*\b(?:agm|meetings?|production)\b)(?=.*\b(?:results\b|un\w*\.\.\.))"
+        r".*(?:\b(?:h[12]|q[1-4]|[1-4]q|fy)|year|quarter|months|week|20\d\d)",
     ),
-    ("ANNUAL", re.compile(r"\bannual\s+(?:report|results|financial\s+report)\b", re.IGNORECASE)),
-    ("TRADING", re.compile(r"\b(trading\s+(?:update|statement)|q[1-4]\s+trading|quarterly\s+update)\b", re.IGNORECASE)),
+    # BP and HSBC leave out the word: "2Q26 BP PLC SEA", "Earnings Release 3Q26".
+    ("RESULTS", r"\b[1-4]q\d\d\b.*\b(?:sea|part 1)\b|\bearnings\s+release\b"),
 )
 
 
 def classify_headline(headline: str) -> str | None:
     """Return the report TYPE for a headline, or None if not earnings-related."""
     for type_name, pattern in HEADLINE_PATTERNS:
-        if pattern.search(headline):
+        if re.search(pattern, headline, re.IGNORECASE):
             return type_name
     return None
 
@@ -223,63 +219,45 @@ def _fetch_listing_page_for_tidm(tidm: str, page: int) -> list[dict]:
 
 
 def iter_listing_pages(yahoo_symbol: str, max_pages: int = MAX_LISTING_PAGES):
-    """Yield ``(page_number, rows)`` for ``yahoo_symbol``'s Investegate listing.
+    """Yield ``(page_number, rows)`` for ``yahoo_symbol``'s recent Investegate listing.
 
     Resolves the TIDM on the first non-empty page (handles ``BP.L`` → ``BP.``
-    fallback once) and reuses it. Stops on empty page or ``max_pages``.
+    fallback once) and reuses it. Stops on an empty page, at announcements older
+    than ``MAX_ANNOUNCEMENT_AGE_DAYS``, or at ``max_pages``.
     """
-    working_tidm: str | None = None
+    oldest = date.today() - timedelta(days=MAX_ANNOUNCEMENT_AGE_DAYS)
+    tidms = yahoo_symbol_to_tidm_candidates(yahoo_symbol)
     for page in range(1, max_pages + 1):
         if page > 1:
             sleep(INVESTEGATE_PAGE_DELAY)
 
-        if working_tidm is None:
-            for tidm in yahoo_symbol_to_tidm_candidates(yahoo_symbol):
-                rows = _fetch_listing_page_for_tidm(tidm, page=page)
-                if rows:
-                    working_tidm = tidm
-                    logger.debug(
-                        "Investegate listing for %s served via TIDM=%s (page %d, %d rows)",
-                        yahoo_symbol,
-                        tidm,
-                        page,
-                        len(rows),
-                    )
-                    yield page, rows
-                    break
-            if working_tidm is None:
-                return
+        for tidm in tidms:
+            rows = _fetch_listing_page_for_tidm(tidm, page=page)
+            if rows:
+                tidms = [tidm]
+                break
         else:
-            rows = _fetch_listing_page_for_tidm(working_tidm, page=page)
-            if not rows:
-                return
-            logger.debug(
-                "Investegate listing for %s page %d (%d rows)",
-                yahoo_symbol,
-                page,
-                len(rows),
-            )
-            yield page, rows
+            return
+
+        logger.debug("Investegate %s: page %d of TIDM=%s has %d rows", yahoo_symbol, page, tidm, len(rows))
+        recent = [row for row in rows if row["date"] >= oldest]
+        yield page, recent
+        if len(recent) < len(rows):
+            return
 
 
 def find_earnings_announcements(announcements: list[dict]) -> list[tuple[dict, str]]:
-    """Return earnings-relevant announcements paired with their type, newest-first."""
-    # Dedupe on (date, type) — Investegate sometimes rebroadcasts the same RNS
-    # under "RNS Reach" with a different URL but identical body (seen on TSCO.L
-    # 2026-04-16). No UK issuer publishes two distinct earnings of the same
-    # type on the same day, so this is safe and avoids a redundant fetch.
-    seen: set[tuple[date, str]] = set()
-    out: list[tuple[dict, str]] = []
+    """Return earnings-relevant announcements paired with their type, newest-first.
+
+    Of several with one date and type, only the first published is returned.
+    """
+    found: dict[tuple[date, str], tuple[dict, str]] = {}
     for a in announcements:
         type_name = classify_headline(a["headline"])
-        if type_name is None:
-            continue
-        key = (a["date"], type_name)
-        if key in seen:
-            continue
-        seen.add(key)
-        out.append((a, type_name))
-    return out
+        if type_name:
+            # Rows run newest first, so the results replace later notices about them (a call, slides).
+            found[a["date"], type_name] = (a, type_name)
+    return list(found.values())
 
 
 # ─── Announcement fetch + cache ─────────────────────────────────────────────
@@ -311,7 +289,8 @@ def get_announcement_html(ticker: str, announcement_date: date, report_type: str
         logger.warning("Announcement download failed for %s %s: %s", ticker, url, e)
         return None
 
-    html = response.text
+    # Without the site's frame and AI summary. No template means a new layout: fail, don't store the summary.
+    html = BeautifulSoup(response.text, "html.parser").find("template", shadowrootmode=True).decode_contents()
     # Publication notices are stubs that Investegate may later back with the real
     # body; caching one would pin the stub verdict for good.
     if len(extract_text_from_html(html)) >= MIN_BODY_CHARS:
@@ -333,24 +312,13 @@ def get_uk_earnings_report(ticker: str, session, instrument_id: int) -> str:
         logger.debug("[skip] %s is not a .L listing", ticker)
         return OUTCOME_NOT_LISTED
 
-    accumulated_rows: list[dict] = []
-    seen_keys: set[tuple[date, str]] = set()
     skipped_stubs = 0
     candidates_walked = 0
     pages_used = 0
 
-    for _page_num, page_rows in iter_listing_pages(ticker):
-        pages_used += 1
-        accumulated_rows.extend(page_rows)
-
-        all_candidates = find_earnings_announcements(accumulated_rows)
-        new_candidates = [(a, t) for a, t in all_candidates if (a["date"], t) not in seen_keys]
-        if not new_candidates:
-            continue
-
-        for announcement, type_name in new_candidates:
+    for pages_used, page_rows in iter_listing_pages(ticker):
+        for announcement, type_name in find_earnings_announcements(page_rows):
             announcement_date = announcement["date"]
-            seen_keys.add((announcement_date, type_name))
             candidates_walked += 1
             report_type = f"RNS-{type_name}"
 
@@ -463,9 +431,8 @@ def get_uk_earnings_report(ticker: str, session, instrument_id: int) -> str:
 
     if candidates_walked == 0:
         logger.info(
-            "[no-match] %s — none of %d announcements across %d page(s) look like earnings",
+            "[no-match] %s — no announcement across %d page(s) looks like earnings",
             ticker,
-            len(accumulated_rows),
             pages_used,
         )
         return OUTCOME_NO_MATCH
@@ -498,11 +465,7 @@ def get_uk_earnings_reports(limit: int = 10, only_holdings: bool = False) -> Non
         - cik IS NULL (instruments with a CIK go through the SEC pipeline)
         - InstrumentYahoo row exists (so we can rank by Yahoo earnings dates)
 
-    Selection (mirrors the US script):
-        - Work-pending gate: an instrument is a candidate only while its newest
-          canonical (non-PR) summary predates its latest Yahoo earnings date.
-          Instruments with no Yahoo earnings data stay in the pool — we cannot
-          tell when new results are due — and fall to the end of the ordering.
+    Selection (every eligible instrument, up to ``limit``; Yahoo rarely dates UK results):
         1. Never-seen instruments (has_reports = 0) first.
         2. Within that, most recent past Yahoo earnings announcement date desc.
     """
@@ -521,18 +484,6 @@ def get_uk_earnings_reports(limit: int = 10, only_holdings: bool = False) -> Non
         has_reports = (
             select(func.count(EarningsReport.id))
             .where(EarningsReport.instrument_id == Instrument.id)
-            .correlate(Instrument)
-            .scalar_subquery()
-        )
-
-        # Newest canonical (non-PR) summary per instrument. PR placeholders must
-        # not count here — they'd mask the still-missing RNS results they stand in for.
-        last_canonical_created = (
-            select(func.max(EarningsReport.created_at))
-            .where(
-                EarningsReport.instrument_id == Instrument.id,
-                func.coalesce(EarningsReport.metrics["report_type"].astext, "") != PR_REPORT_TYPE,
-            )
             .correlate(Instrument)
             .scalar_subquery()
         )
@@ -561,15 +512,6 @@ def get_uk_earnings_reports(limit: int = 10, only_holdings: bool = False) -> Non
                 # Delisted lines never publish new RNS (AGR.L sat permanently in
                 # the never-seen queue burning Investegate fetches every night).
                 Instrument.yahoo_symbol.notin_(STOCKS_DELISTED),
-                # Work-pending gate: drop instruments whose newest canonical summary
-                # already postdates their last Yahoo announcement — same starvation
-                # fix as the SEC route (2026-07). Instruments without Yahoo earnings
-                # data stay in: we cannot tell when their results are due.
-                or_(
-                    last_canonical_created.is_(None),
-                    max_earnings_date_expr.is_(None),
-                    cast(last_canonical_created, Date) < cast(max_earnings_date_expr, Date),
-                ),
             )
             .order_by(
                 # Boolean never-seen flag, NOT the raw count: ordering by count keeps

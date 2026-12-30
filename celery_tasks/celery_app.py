@@ -109,7 +109,7 @@ app.conf.beat_schedule = {
     "fetch_uk_earnings_reports_nightly": {
         "task": "celery_tasks.tasks.fetch_uk_earnings_reports_task",
         "schedule": crontab(minute=30, hour=4),
-        "args": (100,),
+        "args": (200,),
     },
     # Scrape SEC 13F institutional holdings: Weekly on Monday at 1 AM UTC
     # 13F filings are due quarterly (~45 days after quarter end: May 15, Aug 14, Nov 14, Feb 14).
