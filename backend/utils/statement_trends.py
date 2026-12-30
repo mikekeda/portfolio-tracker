@@ -10,6 +10,8 @@ Pure stdlib — keep it importable without the venv so `tests/` can cover it.
 from datetime import date, datetime, timezone
 from typing import Any, Optional
 
+from backend.utils.fcf import latest_four_quarters
+
 QUARTERS_PER_YEAR = 4
 # Trends are measured as newest-minus-oldest over four quarters rather than an
 # OLS slope: four points is too few for a regression to mean anything.
@@ -89,6 +91,23 @@ def gross_margin_trend(quarterly_income_stmt: Optional[dict[str, Any]]) -> Optio
 def operating_margin_trend(quarterly_income_stmt: Optional[dict[str, Any]]) -> Optional[float]:
     """Percentage-point change in operating margin over the last four quarters."""
     return trend(margin_series(quarterly_income_stmt, ("Operating Income", "EBIT")))
+
+
+def operating_margin_ttm(quarterly_income_stmt: Optional[dict[str, Any]]) -> Optional[float]:
+    """Operating income as a percentage of revenue over the last four quarters with figures.
+
+    None when those aren't four quarters in a row.
+    """
+    # Yahoo lists a new quarter weeks before its operating income. Not EBIT: that includes investment gains.
+    rows = {
+        quarter: row
+        for quarter, row in (quarterly_income_stmt or {}).items()
+        if row.get("Operating Income") is not None and row.get("Total Revenue")
+    }
+    quarters = latest_four_quarters(rows)
+    if not quarters:
+        return None
+    return sum(rows[q]["Operating Income"] for q in quarters) / sum(rows[q]["Total Revenue"] for q in quarters) * 100.0
 
 
 def revenue_growth_yoy_avg(quarterly_income_stmt: Optional[dict[str, Any]]) -> Optional[float]:

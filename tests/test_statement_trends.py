@@ -23,6 +23,7 @@ from backend.utils.statement_trends import (
     gross_margin_trend,
     newer_quarter,
     operating_margin_trend,
+    operating_margin_ttm,
     revenue_growth_yoy_avg,
     trend,
 )
@@ -41,6 +42,38 @@ def test_results_newer_than_the_report_are_spotted():
     assert newer_quarter(SEPTEMBER, date(2026, 9, 30)) is None
     assert newer_quarter(SEPTEMBER, date(2026, 10, 30)) is None
     assert newer_quarter({}, date(2026, 3, 31)) is None
+
+
+# Uber's revenue and operating income in millions, as filed with the SEC.
+UBER = {
+    "2026-09-30": {"Total Revenue": 14766, "Operating Income": 1447},
+    "2026-06-30": {"Total Revenue": 14191, "Operating Income": 1890},
+    "2026-03-31": {"Total Revenue": 13203, "Operating Income": 1923},
+    "2025-12-31": {"Total Revenue": 14366, "Operating Income": 1774},
+    "2025-09-30": {"Total Revenue": 13467, "Operating Income": 1113},
+}
+
+
+def test_operating_margin_covers_the_last_twelve_months():
+    # 7,034 of 56,526; the last quarter alone is 9.8%.
+    assert round(operating_margin_ttm(UBER), 1) == 12.4
+    loss = {"Total Revenue": 14766, "Operating Income": -7000}
+    assert round(operating_margin_ttm({**UBER, "2026-09-30": loss}), 1) == -2.5  # -1,413 of 56,526
+
+
+def test_operating_margin_is_unknown_without_four_quarters_in_a_row():
+    for missing in ("2026-06-30", "2026-03-31"):
+        assert operating_margin_ttm({quarter: row for quarter, row in UBER.items() if quarter != missing}) is None
+    partial = {"Total Revenue": 14191, "EBIT": 5000}  # EBIT holds gains on investments, so it is no substitute
+    for unusable in (partial, {"Operating Income": 1890}, {"Total Revenue": 0, "Operating Income": -5}):
+        assert operating_margin_ttm({**UBER, "2026-06-30": unusable}) is None
+    assert operating_margin_ttm(None) is None
+
+
+def test_a_new_quarter_without_figures_does_not_hide_the_margin():
+    # NVDA's October quarter still had 6 of 42 values six weeks after its results.
+    partial = {"Total Revenue": 14766, "Operating Income": None}
+    assert round(operating_margin_ttm({**UBER, "2026-09-30": partial}), 1) == 12.1  # 6,700 of 55,227
 
 
 def income(revenue, gross, operating, pretax=None, tax=None):

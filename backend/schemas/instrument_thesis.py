@@ -16,6 +16,7 @@ THESIS_RULE_FIELDS = frozenset({
     "peg_ratio",
     "revenue_growth",
     "profit_margins",
+    "operating_margin_ttm",
     "pe_ratio",
     "forward_pe_ratio",
     "short_percent_of_float",

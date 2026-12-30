@@ -12,7 +12,7 @@ because dilution matters when discounting to a per-share value.
 """
 
 from datetime import date
-from typing import Any, NamedTuple, Optional
+from typing import Any, Iterable, NamedTuple, Optional
 
 QUARTERS_PER_YEAR = 4
 
@@ -75,6 +75,24 @@ def _period_revenue(row: dict[str, Any]) -> Optional[float]:
     return None
 
 
+def latest_four_quarters(periods: Iterable[str]) -> list[str]:
+    """The four newest quarter ends, newest first; empty unless they are four quarters in a row."""
+    quarters = sorted(periods, reverse=True)[:QUARTERS_PER_YEAR]
+    if len(quarters) < QUARTERS_PER_YEAR:
+        return []
+    try:
+        dates = [date.fromisoformat(q) for q in quarters]
+    except (TypeError, ValueError):
+        return []
+    # Allow 52/53-week fiscal calendars, but not a missing quarter or duplicate
+    # period variants. Four quarter ends normally span about 273 days.
+    if (dates[0] - dates[-1]).days > 290 or any(
+        not 70 <= (newer - older).days <= 110 for newer, older in zip(dates, dates[1:])
+    ):
+        return []
+    return quarters
+
+
 def _ttm(
     quarterly_cashflow: Optional[dict[str, Any]], quarterly_income_stmt: Optional[dict[str, Any]]
 ) -> Optional[TrailingFcf]:
@@ -87,18 +105,8 @@ def _ttm(
     cashflow_rows = _rows(quarterly_cashflow)
     income_rows = _rows(quarterly_income_stmt)
 
-    quarters = sorted(cashflow_rows.keys() & income_rows.keys(), reverse=True)[:QUARTERS_PER_YEAR]
-    if len(quarters) < QUARTERS_PER_YEAR:
-        return None
-    try:
-        dates = [date.fromisoformat(q) for q in quarters]
-    except (TypeError, ValueError):
-        return None
-    # Allow 52/53-week fiscal calendars, but not a missing quarter or duplicate
-    # period variants. Four quarter ends normally span about 273 days.
-    if (dates[0] - dates[-1]).days > 290 or any(
-        not 70 <= (newer - older).days <= 110 for newer, older in zip(dates, dates[1:])
-    ):
+    quarters = latest_four_quarters(cashflow_rows.keys() & income_rows.keys())
+    if not quarters:
         return None
 
     fcf = [_period_fcf(cashflow_rows[quarter]) for quarter in quarters]

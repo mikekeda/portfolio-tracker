@@ -45,6 +45,17 @@ def test_flat_rules_unchanged():
     assert ev["sell_signal"] and ev["sell_rules_met"][0]["description"] == "slowing"
 
 
+def test_ubers_margin_rule_reads_the_operating_margin():
+    # Net margin fell to 6% when a one-off tax gain dropped out; operating margin was 12.4%, 9.2% a year before.
+    rules = thesis([{"all": [
+        {"field": "revenue_growth", "operator": "<", "value": 10},
+        {"field": "operating_margin_ttm", "operator": "<", "value": 10},
+    ]}])
+    uber = {**HOLDING, "revenue_growth": 9.6, "profit_margins": 6.1}
+    for margin, sell in [(12.4, False), (9.2, True), (None, False)]:
+        assert evaluate_thesis_rules({**uber, "operating_margin_ttm": margin}, rules)["sell_signal"] is sell
+
+
 def test_all_group_requires_every_child():
     # growth < 10 holds, margins < 20 does not → group must NOT fire
     ev = evaluate_thesis_rules(HOLDING, thesis([

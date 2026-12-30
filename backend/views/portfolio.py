@@ -34,6 +34,7 @@ from backend.utils.statement_trends import (
     gross_margin_trend,
     newer_quarter,
     operating_margin_trend,
+    operating_margin_ttm,
     revenue_growth_yoy_avg,
     trend,
 )
@@ -534,6 +535,7 @@ async def build_portfolio(session: AsyncSession, show_all: bool = False) -> dict
                 "roic_ttm_trend": trend(roic_ttm_series),
                 "gross_margin_trend_4q": gross_margin_trend(quarterly_income_stmt),
                 "operating_margin_trend_4q": operating_margin_trend(quarterly_income_stmt),
+                "operating_margin_ttm": operating_margin_ttm(quarterly_income_stmt),
                 "revenue_growth_4q_avg": revenue_growth_yoy_avg(quarterly_income_stmt),
                 "eps_revision_ratio_30d": eps_revision_ratio(yh.estimates) if yh else None,
                 "eps_next_q_growth": eps_next_quarter_growth(yh.estimates) if yh else None,
