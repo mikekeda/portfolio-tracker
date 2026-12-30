@@ -1,6 +1,7 @@
-"""Currency-rate lookups shared by the view layer and the DCF model."""
+"""Currency-rate lookups shared by the view layer, the technical indicators and the DCF model."""
 
-from datetime import datetime
+from bisect import bisect_right
+from datetime import date, datetime
 from typing import Iterable, Optional
 
 from sqlalchemy import func, select
@@ -16,6 +17,9 @@ MAX_FX_STALENESS_DAYS = 3
 # Anchoring the scan on the newest row rather than on today keeps DISTINCT ON off
 # a full sort (19.5ms -> 0.3ms) without reintroducing a dependency on today's row.
 FX_SCAN_WINDOW_DAYS = 30
+
+# Days in order, and the rate into GBP on each.
+RateHistory = tuple[list[date], list[float]]
 
 
 async def latest_rates_to_gbp(
@@ -46,3 +50,28 @@ async def latest_rates_to_gbp(
         logger.warning("Currency rates are stale — oldest is %s", oldest)
 
     return {row.from_currency: row.rate for row in rows}
+
+
+async def rate_history(session: AsyncSession, currencies: Iterable[str], since: date) -> dict[str, RateHistory]:
+    """Daily rates into GBP from `since` on for each currency, empty where none are stored."""
+    history: dict[str, RateHistory] = {currency: ([], []) for currency in currencies}
+    rows = await session.execute(
+        select(CurrencyRateDaily.from_currency, CurrencyRateDaily.date, CurrencyRateDaily.rate)
+        .where(
+            CurrencyRateDaily.from_currency.in_(history),
+            CurrencyRateDaily.to_currency == "GBP",
+            CurrencyRateDaily.date >= since,
+        )
+        .order_by(CurrencyRateDaily.date)
+    )
+    for row in rows:
+        history[row.from_currency][0].append(row.date)
+        history[row.from_currency][1].append(row.rate)
+    return history
+
+
+def rate_on(history: RateHistory, day: date) -> Optional[float]:
+    """The last rate known on `day`, or None before the first one."""
+    days, rates = history
+    known = bisect_right(days, day)
+    return rates[known - 1] if known else None

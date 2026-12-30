@@ -1,16 +1,15 @@
 import statistics
-from bisect import bisect_right
 from datetime import date, datetime, timedelta
 from typing import Any, Optional, TypedDict
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config import EQUITY_RISK_PREMIUM, RISK_FREE_RATE, SPY, TERMINAL_GROWTH_RATE, TIMEZONE
-from models import CurrencyRateDaily, Instrument, PricesDaily
+from config import EQUITY_RISK_PREMIUM, GBP_FACTORS, RISK_FREE_RATE, SPY, TERMINAL_GROWTH_RATE, TIMEZONE
+from models import Instrument, PricesDaily
 from utils.market_data import get_risk_free_rates, market_http_session
 from backend.utils.fcf import operating_cashflow
-from backend.utils.fx import latest_rates_to_gbp
+from backend.utils.fx import RateHistory, latest_rates_to_gbp, rate_history, rate_on
 from backend.utils.technical import PRICE_COLUMN
 from backend.utils.valuation import PENCE_CURRENCIES, currency_factor, market_cap_currency, statement_currency
 
@@ -672,26 +671,21 @@ async def get_dcf_analyses(
 
 def _daily_returns_gbp(
     prices_by_date: dict[date, float],
-    fx_dates: Optional[list[date]],
-    fx_rates: Optional[list[float]],
+    fx: Optional[RateHistory],
 ) -> dict[date, float]:
     """Consecutive-day GBP returns keyed by the later date.
 
-    `fx_dates`/`fx_rates` (sorted, parallel) convert non-GBP prices at the most
-    recent rate on or before each date; pass None for GBP/pence listings, where
-    the constant scale factor cancels in returns. Returns spanning a price hole
-    longer than MAX_RETURN_GAP_DAYS are dropped rather than lumped.
+    `fx` converts non-GBP prices at the last rate known on each date; pass None for
+    GBP/pence listings, where the constant scale factor cancels in returns. Returns
+    spanning a price hole longer than MAX_RETURN_GAP_DAYS are dropped rather than lumped.
     """
     out: dict[date, float] = {}
     prev_d = prev_p = None
     for d in sorted(prices_by_date):
-        rate = 1.0
-        if fx_dates is not None:
-            i = bisect_right(fx_dates, d) - 1
-            if i < 0:  # price predates FX history — can't normalise yet
-                prev_d = prev_p = None
-                continue
-            rate = fx_rates[i]
+        rate = rate_on(fx, d) if fx else 1.0
+        if rate is None:  # price predates FX history — can't normalise yet
+            prev_d = prev_p = None
+            continue
         p = prices_by_date[d] * rate
         if prev_p is not None and prev_p > 0 and (d - prev_d).days <= MAX_RETURN_GAP_DAYS:
             out[d] = p / prev_p - 1.0
@@ -748,24 +742,13 @@ async def get_effective_betas(
             )
         )
     ).all()
-    fx_rows = (
-        await session.execute(
-            select(CurrencyRateDaily.date, CurrencyRateDaily.from_currency, CurrencyRateDaily.rate).where(
-                CurrencyRateDaily.to_currency == "GBP", CurrencyRateDaily.date >= cutoff
-            )
-        )
-    ).all()
+    rates = await rate_history(session, {inst.currency for inst in eligible}, cutoff)
 
     price_map: dict[str, dict[date, float]] = {}
     for row in price_rows:
         price_map.setdefault(row.symbol, {})[row.date] = row.price
 
-    fx_by_ccy: dict[str, dict[date, float]] = {}
-    for row in fx_rows:
-        fx_by_ccy.setdefault(row.from_currency, {})[row.date] = row.rate
-    fx_series = {ccy: (sorted(d2r), [d2r[d] for d in sorted(d2r)]) for ccy, d2r in fx_by_ccy.items()}
-
-    bench_returns = _daily_returns_gbp(price_map.get(SPY, {}), None, None)  # VUAG.L quotes in pence
+    bench_returns = _daily_returns_gbp(price_map.get(SPY, {}), None)  # VUAG.L quotes in pence
     if len(bench_returns) < MIN_BETA_OBS:
         return {}
     bench_dates = sorted(bench_returns)
@@ -774,13 +757,9 @@ async def get_effective_betas(
 
     result: dict[str, float] = {}
     for inst in eligible:
-        if inst.currency == "GBP" or inst.currency in PENCE_CURRENCIES:
-            fx_dates, fx_rates = None, None
-        elif inst.currency in fx_series:
-            fx_dates, fx_rates = fx_series[inst.currency]
-        else:
-            continue  # no FX history for this listing currency — use the reported beta
-        stock_returns = _daily_returns_gbp(price_map.get(inst.yahoo_symbol, {}), fx_dates, fx_rates)
+        # No stored rates for this listing currency leaves no returns: use the reported beta.
+        fx = None if inst.currency in GBP_FACTORS else rates[inst.currency]
+        stock_returns = _daily_returns_gbp(price_map.get(inst.yahoo_symbol, {}), fx)
 
         # Dimson (1979) aggregated-coefficients beta: US listings close ~4.5h
         # after VUAG's LSE close, pushing part of the same-day covariance into

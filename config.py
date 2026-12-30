@@ -189,6 +189,8 @@ TRADING_DAYS_PER_YEAR = 252  # US/UK equity market trading days; used for volati
 # USD/EUR/CAD are instrument listing currencies; the rest are ADR reporting
 # currencies, needed wherever a statement figure meets a market value.
 CURRENCIES = ("USD", "EUR", "CAD", "SEK", "DKK", "JPY", "CNY", "TWD", "BRL", "MXN", "INR", "KRW", "CHF", "PLN")
+# Sterling units, which need no exchange rate.
+GBP_FACTORS = {"GBP": 1.0, "GBX": 0.01, "GBp": 0.01}
 
 # CELERY STUFF
 CELERY_BROKER_URL = "redis://localhost:6379/11"

@@ -36,6 +36,7 @@ from config import (
     DB_PASSWORD,
     DB_PORT,
     DB_USER,
+    GBP_FACTORS,
     HISTORY_YEARS,
     PATTERN_MULTI,
     REQUEST_RETRY,
@@ -276,8 +277,8 @@ def _fetch_rates_batch(currencies: tuple[str, ...]) -> dict[str, float]:
     return rates
 
 
-def update_currency_rates(currencies: tuple[str, ...]) -> dict[str, float]:
-    """Get currency exchange rates to GBP with database caching."""
+def update_currency_rates(currencies: tuple[str, ...]) -> None:
+    """Fetch and store today's exchange rates into GBP."""
     today = datetime.now(TIMEZONE).date()
 
     rates = _fetch_rates_batch(currencies)
@@ -303,10 +304,6 @@ def update_currency_rates(currencies: tuple[str, ...]) -> dict[str, float]:
                     from_currency=currency, to_currency="GBP", rate=rates[currency], date=today
                 )
                 session.add(currency_rate)
-
-    rates.update({"GBX": 0.01, "GBP": 1.0})
-
-    return rates
 
 
 # Holdings and Instruments
@@ -1185,7 +1182,7 @@ def get_rates(session: Session) -> dict[str, float]:
         .order_by(CurrencyRateDaily.from_currency, CurrencyRateDaily.date.desc())
     ).all()
 
-    return {"GBX": 0.01, "GBP": 1.0, "GBp": 0.01, **{currency: rate for currency, rate in rows}}
+    return {**GBP_FACTORS, **{currency: rate for currency, rate in rows}}
 
 
 def get_portfolio_allocation(

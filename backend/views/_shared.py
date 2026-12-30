@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.utils.fx import latest_rates_to_gbp
 from backend.utils.pe_history import BASIS_LOOKBACK_MONTHS, basis_matches, harmonic_mean_pe, pe_series
-from config import CURRENCIES, PRICE_FIELD, TIMEZONE
+from config import CURRENCIES, GBP_FACTORS, PRICE_FIELD, TIMEZONE
 from models import HoldingDaily, PricesDaily
 
 # SQLAlchemy column expression for the configured price field (used in chart and portfolio queries)
@@ -23,7 +23,7 @@ async def get_rates(session: AsyncSession) -> dict[str, float]:
     Callers must subscript the result rather than defaulting a miss to 1.0 —
     valuing a foreign holding at parity silently inflates the whole portfolio.
     """
-    return {"GBX": 0.01, "GBP": 1.0, "GBp": 0.01, **await latest_rates_to_gbp(session, CURRENCIES)}
+    return {**GBP_FACTORS, **await latest_rates_to_gbp(session, CURRENCIES)}
 
 
 def calculate_historical_trends(holding: HoldingDaily) -> dict[str, float | bool | None]:

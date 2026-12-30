@@ -22,7 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.screener_config import SCORE_NORMALIZER
 from backend.utils.risk_math import ledoit_wolf_cov, hrp_weights, risk_contributions
 from backend.views._shared import PRICE_COLUMN
-from config import SPY
+from config import GBP_FACTORS, SPY
 from models import (
     CurrencyRateDaily,
     FeaturesDaily,
@@ -31,8 +31,6 @@ from models import (
     PricesDaily,
     SecFeaturesDaily,
 )
-
-_GBP_FACTORS = {"GBP": 1.0, "GBX": 0.01, "GBp": 0.01}
 
 # Fundamental snapshot older than this at decision time is treated as missing —
 # a stale row from a stopped writer must not silently steer trades for weeks.
@@ -199,8 +197,8 @@ async def load_market_data(session: AsyncSession, start: date, end: date | None 
     factors = {}
     for sym in prices.columns:
         ccy = currencies.get(sym)
-        if ccy in _GBP_FACTORS:
-            factors[sym] = pd.Series(_GBP_FACTORS[ccy], index=prices.index)
+        if ccy in GBP_FACTORS:
+            factors[sym] = pd.Series(GBP_FACTORS[ccy], index=prices.index)
         else:
             factors[sym] = fx.get(ccy, pd.Series(np.nan, index=prices.index))
     gbp_prices = prices * pd.DataFrame(factors)

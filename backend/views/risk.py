@@ -43,6 +43,7 @@ from backend.utils.risk_math import (
 )
 from backend.views._shared import PRICE_COLUMN
 from config import (
+    GBP_FACTORS,
     LOOKTHROUGH_MIN_EXPOSURE_GBP,
     MAX_TOLERABLE_ANNUAL_LOSS,
     logger,
@@ -87,8 +88,6 @@ GROUP_MIN_CORR = 0.5
 # Normal 5% expected shortfall as a multiple of sigma: phi(Phi^-1(0.05)) / 0.05.
 # Not fitted to daily tails — a 252-day sum is a CLT object (see the docstring).
 ES_5PCT_SIGMA_MULTIPLE = 2.0627
-
-_GBP_FACTORS = {"GBP": 1.0, "GBX": 0.01, "GBp": 0.01}
 
 _cache: dict[str, Any] = {"payload": None, "fetched_at": 0.0}
 
@@ -193,8 +192,8 @@ def _gbp_returns(instruments: list, price_rows: list, fx_rows: list) -> tuple[pd
     for inst in instruments:
         if not inst.yahoo_symbol or inst.yahoo_symbol not in prices.columns:
             continue
-        if inst.currency in _GBP_FACTORS:
-            factors[inst.yahoo_symbol] = pd.Series(_GBP_FACTORS[inst.currency], index=prices.index)
+        if inst.currency in GBP_FACTORS:
+            factors[inst.yahoo_symbol] = pd.Series(GBP_FACTORS[inst.currency], index=prices.index)
         else:
             factors[inst.yahoo_symbol] = fx.get(inst.currency, pd.Series(np.nan, index=prices.index))
     gbp_prices = prices[list(factors)] * pd.DataFrame(factors)
@@ -431,7 +430,7 @@ def build_risk_payload(
     # Latest GBP value per holding: T212 live price × latest FX rate.
     fx_last = _fx_frame(fx_rows).ffill().iloc[-1]
     for sym, d in info.items():
-        rate = _GBP_FACTORS.get(d["currency"], fx_last.get(d["currency"]))
+        rate = GBP_FACTORS.get(d["currency"], fx_last.get(d["currency"]))
         d["value_gbp"] = float(d["quantity"] * d["current_price"] * (rate if rate is not None else np.nan))
 
     total_value = float(sum(d["value_gbp"] for d in info.values() if pd.notna(d["value_gbp"])))
