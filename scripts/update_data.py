@@ -556,23 +556,8 @@ def update_holdings() -> list[HoldingDaily]:
                     yahoo_row.balance_sheet = payload["balance_sheet"]
                 if payload["income_stmt"]:
                     yahoo_row.income_stmt = payload["income_stmt"]
-                # Empty means the quarter gate skipped the fetch. Merge, don't
-                # replace: Yahoo exposes ~5 quarters, so history must accumulate.
-                if payload["quarterly_cashflow"]:
-                    yahoo_row.quarterly_cashflow = {
-                        **yahoo_row.quarterly_cashflow,
-                        **payload["quarterly_cashflow"],
-                    }
-                if payload["quarterly_balance_sheet"]:
-                    yahoo_row.quarterly_balance_sheet = {
-                        **yahoo_row.quarterly_balance_sheet,
-                        **payload["quarterly_balance_sheet"],
-                    }
-                if payload["quarterly_income_stmt"]:
-                    yahoo_row.quarterly_income_stmt = {
-                        **yahoo_row.quarterly_income_stmt,
-                        **payload["quarterly_income_stmt"],
-                    }
+                for module in ("quarterly_cashflow", "quarterly_balance_sheet", "quarterly_income_stmt"):
+                    setattr(yahoo_row, module, _merge_quarters(getattr(yahoo_row, module), payload[module]))
                 if payload["estimates"] is not None:
                     if payload["estimates"]:
                         yahoo_row.estimates = payload["estimates"]
@@ -971,6 +956,18 @@ def _fetch_estimates(ticker: yf.Ticker) -> dict[str, Any]:
         except Exception as e:  # noqa: BLE001 — yfinance raises a wide variety here
             logger.debug("No %s for %s: %s", attr, ticker.ticker, e)
     return estimates
+
+
+def _merge_quarters(stored: dict[str, Any], fetched: dict[str, Any]) -> dict[str, Any]:
+    """Stored quarters updated with the fetched figures; a figure is never replaced by a missing one."""
+    # Yahoo exposes ~5 quarters, so history must accumulate, and some come back nearly empty.
+    return {
+        **stored,
+        **{
+            quarter: {**row, **{k: v for k, v in stored.get(quarter, {}).items() if row.get(k) is None}}
+            for quarter, row in fetched.items()
+        },
+    }
 
 
 def _newest_period(statement: Optional[dict[str, Any]]) -> Optional[date]:

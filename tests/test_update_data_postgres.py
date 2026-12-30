@@ -136,9 +136,11 @@ def test_quarter_refresh_preserves_failed_module_and_updates_broker_holding(monk
             session.add(Instrument(id=1, t212_code="TEST_US_EQ", yahoo_symbol="TEST", name="Test", currency="USD"))
             session.flush()
             session.add(InstrumentYahoo(instrument_id=1, news=[], splits={},
-                info={"quoteType": "EQUITY"}, quarterly_income_stmt={current: {"Total Revenue": 100}},
+                info={"quoteType": "EQUITY"},
+                quarterly_income_stmt={current: {"Total Revenue": 100, "Operating Income": 7},
+                                       previous: {"Total Revenue": 90}},
                 quarterly_balance_sheet={current: {"Total Assets": 200}},
-                quarterly_cashflow={previous: {"Operating Cash Flow": 30}},
+                quarterly_cashflow={previous: {"Operating Cash Flow": 30, "Capital Expenditure": -9}},
                 profile_fetched_at=datetime(2026, 9, 1), **{key: {} for key in (
                     "cashflow", "earnings", "recommendations", "analyst_price_targets", "pes",
                     "balance_sheet", "income_stmt",
@@ -146,10 +148,12 @@ def test_quarter_refresh_preserves_failed_module_and_updates_broker_holding(monk
             session.commit()
 
         payload = {key: {} for key in ("cashflow", "balance_sheet", "income_stmt", "earnings",
-            "recommendations", "analyst_price_targets", "splits", "quarterly_cashflow",
-            "quarterly_balance_sheet")}
+            "recommendations", "analyst_price_targets", "splits", "quarterly_balance_sheet")}
         payload.update(info={"quoteType": "EQUITY"}, news=[], estimates=None, insider_transactions=None,
-                       quarterly_income_stmt={"2026-09-30": {"Total Revenue": 110}})
+                       # A new quarter, a restated one, and figures that are missing or empty this time.
+                       quarterly_income_stmt={"2026-09-30": {"Total Revenue": 110},
+                                              current: {"Total Revenue": 101}},
+                       quarterly_cashflow={previous: {"Operating Cash Flow": None, "Capital Expenditure": 0}})
         fetch = Mock(return_value={"TEST": payload})
         monkeypatch.setattr(module, "get_yahoo_ticker_data", fetch)
         monkeypatch.setattr(module, "fetch_holdings", Mock(return_value={"TEST_US_EQ": {
@@ -159,9 +163,11 @@ def test_quarter_refresh_preserves_failed_module_and_updates_broker_holding(monk
         assert fetch.call_args.args[1] == {"TEST": date(2026, 3, 31)}
         with Session(engine) as session:
             cached = session.get(InstrumentYahoo, 1)
-            assert cached.quarterly_cashflow == {previous: {"Operating Cash Flow": 30}}
+            assert cached.quarterly_cashflow == {previous: {"Operating Cash Flow": 30, "Capital Expenditure": 0}}
             assert cached.quarterly_balance_sheet == {current: {"Total Assets": 200}}
-            assert set(cached.quarterly_income_stmt) == {current, "2026-09-30"}
+            assert cached.quarterly_income_stmt == {"2026-09-30": {"Total Revenue": 110},
+                                                    current: {"Total Revenue": 101, "Operating Income": 7},
+                                                    previous: {"Total Revenue": 90}}
             holding = session.scalar(select(HoldingDaily))
             assert holding.quantity == 3 and holding.current_price == 12
             assert holding.date == date(2026, 9, 17)
