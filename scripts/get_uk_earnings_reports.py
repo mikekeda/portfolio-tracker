@@ -301,6 +301,17 @@ def get_announcement_html(ticker: str, announcement_date: date, report_type: str
 # ─── Per-instrument flow ────────────────────────────────────────────────────
 
 
+def previous_verdict(session, instrument_id: int, before: date) -> dict | None:
+    """Date and investment assessment of the newest report older than ``before``."""
+    row = session.execute(
+        select(EarningsReport.date, EarningsReport.metrics["investment_assessment"])
+        .where(EarningsReport.instrument_id == instrument_id, EarningsReport.date < before)
+        .order_by(EarningsReport.date.desc())
+        .limit(1)
+    ).first()
+    return {"date": row[0], **row[1]} if row and row[1] else None
+
+
 def get_uk_earnings_report(ticker: str, session, instrument_id: int) -> str:
     """Fetch + analyse the latest earnings-relevant RNS for one ``.L`` ticker.
 
@@ -378,7 +389,8 @@ def get_uk_earnings_report(ticker: str, session, instrument_id: int) -> str:
                 skipped_stubs += 1
                 continue
 
-            result = summarize_with_llm(text, ticker, report_type=report_type, period=announcement_date.isoformat())
+            previous = previous_verdict(session, instrument_id, announcement_date) if type_name == "TRADING" else None
+            result = summarize_with_llm(text, ticker, report_type, announcement_date.isoformat(), previous)
             if result is None:
                 logger.warning("[error] LLM failed for %s %s — trying earlier candidate", ticker, announcement_date)
                 continue

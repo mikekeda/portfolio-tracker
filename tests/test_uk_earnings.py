@@ -2,12 +2,14 @@
 
 from datetime import date, timedelta
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from models import EarningsReport, InstrumentYahoo
+from scripts import _earnings_common as common
 from scripts import get_uk_earnings_reports as uk
 from test_update_data_postgres import hold, run_in_database
 
@@ -67,7 +69,7 @@ def read(monkeypatch, tmp_path, pages, stored=None):
             rows.append({"date": TODAY - timedelta(days=days_ago), "headline": headline, "url": url})
         return rows
 
-    def model(text, ticker, report_type, period):
+    def model(text, ticker, report_type, period, previous):
         sent.append(text)
         return {"summary": "s", "is_earnings_report": text.startswith("Adjusted")}
 
@@ -112,6 +114,41 @@ def test_new_results_are_read_past_a_later_notice(monkeypatch, tmp_path):
     assert len(sent) == 1 and sent[0].startswith("Adjusted operating profit") and "AI Summary" not in sent[0]
     # A notice may get its real text later, so only the results are kept on disk.
     assert [file.name[10:] for file in tmp_path.rglob("*.html")] == ["_RNS-INTERIM.html"]
+
+
+def test_a_trading_update_is_judged_against_the_verdict_before_it(monkeypatch):
+    # JD.L: rated "consider" on its results, then cut its guidance. The next update must start from the cut.
+    prompts = {}
+    client = Mock()
+    monkeypatch.setattr(common, "GEMINI_API_KEY", "test")
+    monkeypatch.setattr(common, "_get_genai_client", lambda: client)
+    monkeypatch.setattr(uk, "get_announcement_html", lambda *args: RESULTS)
+
+    def check(engine):
+        with Session(engine) as session:
+            for id_, symbol, headline in [
+                (1, "JD.L", "Trading Update"),
+                (2, "BA.L", "Half Year Results"),
+                (3, "NEW.L", "Trading Update"),
+            ]:
+                hold(session, id_, symbol, None)
+                for month, verdict in [(5, "consider"), (8, "avoid")]:
+                    assessment = {"recommendation": verdict, "conviction": "medium", "rationale": f"Month {{{month}}}"}
+                    metrics = {"investment_assessment": assessment} if id_ < 3 else {}  # NEW.L: never assessed
+                    session.add(
+                        EarningsReport(instrument_id=id_, date=date(2026, month, 20), summary="", metrics=metrics)
+                    )
+                session.commit()
+                row = {"date": date(2026, 11, 19), "headline": headline, "url": ""}
+                monkeypatch.setattr(uk, "iter_listing_pages", lambda ticker: [(1, [row])])
+                uk.get_uk_earnings_report(symbol, session, id_)
+                prompts[symbol] = client.models.generate_content.call_args.kwargs["contents"]
+
+    run_in_database(check)
+    assert "RNS-TRADING report (period: 2026-11-19)" in prompts["JD.L"]
+    assert "report (2026-08-20) was rated avoid, medium conviction: Month {8}" in prompts["JD.L"]
+    # Full results are judged on their own figures.
+    assert "previous report" not in prompts["BA.L"] + prompts["NEW.L"]
 
 
 def test_what_the_model_rejects_is_skipped_and_never_sent_again(monkeypatch, tmp_path):

@@ -428,6 +428,17 @@ _REGIONAL_NOTES_RNS = """
 - **Dividend cadence**: UK companies typically pay an interim dividend (announced with H1 Interim Results) and a final dividend (announced with Final/Preliminary Results, paid after AGM approval). DPS is a meaningful capital-allocation signal — capture both interim and final amounts if stated, plus the implied full-year DPS and any progressive-dividend policy commentary.
 """
 
+_TRADING_UPDATE_RULE = """
+**This is a trading update without full accounts.** The previous report ({date}) was rated {recommendation}, {conviction} conviction: {rationale}
+
+Start from that rating, not from the default "hold" below, and take the first step that applies:
+1. **Lower it** if this update reports any of these, even if management calls it temporary or other news is good: guidance cut; profit, margin or order book clearly down on a year ago; a large acquisition paid for with new debt or shares. Go down at least one step: buy/high, buy/medium, consider, hold. If the gate for "avoid" below is met, answer "avoid".
+2. **Raise it** if the gate below for the higher rating or conviction is met.
+3. **Otherwise keep it**, rating and conviction. Figures missing from this update are not a reason to lower it or to answer "consider".
+
+In `rationale`, give the fact that decided, with its number. Fill every other field from this update only.
+"""
+
 
 def _regional_notes_for(report_type: str) -> str:
     if report_type == "PR":
@@ -444,6 +455,7 @@ def summarize_with_llm(
     ticker: str,
     report_type: str,
     period: str,
+    previous: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """
     Extract structured metrics and generate summary from earnings/RNS report text.
@@ -454,6 +466,8 @@ def summarize_with_llm(
         report_type: One of the ReportType literal values (10-Q, RNS-INTERIM, …).
             Selects the regional note appended to the prompt.
         period: ISO date or human-readable period for context (e.g. "2025-09-30").
+        previous: For a trading update, the date and investment assessment of the
+            report before it; the update is then judged against that verdict.
 
     Returns dict with structured metrics plus `summary`, or None on API error.
     Caller is expected to inspect `result["is_earnings_report"]` and skip
@@ -483,7 +497,8 @@ def summarize_with_llm(
             ticker=ticker,
             report_type=report_type,
             period=period,
-            regional_notes=_regional_notes_for(report_type),
+            regional_notes=_regional_notes_for(report_type)
+            + (_TRADING_UPDATE_RULE.format(**previous) if previous else ""),
             text=text,
         )
 
