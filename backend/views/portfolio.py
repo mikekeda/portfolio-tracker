@@ -13,7 +13,7 @@ from backend.app import get_db_session
 from backend.utils.dcf import get_dcf_analyses, get_effective_betas
 from backend.utils.drawdown import compute_max_drawdown, underwater_series
 from backend.utils.fcf import trailing_fcf
-from backend.utils.valuation import valuation_metrics
+from backend.utils.valuation import peg_ratio, valuation_metrics
 from backend.utils.form13f import _get_form13f_for_instruments
 from backend.utils.market_breadth import compute_live_rolling_breadth
 from utils.market_data import (
@@ -514,7 +514,7 @@ async def build_portfolio(session: AsyncSession, show_all: bool = False) -> dict
                 if (info.get("heldPercentInstitutions") is not None)
                 else None,
                 # Full precision throughout — these feed screener evaluation.
-                "peg_ratio": info["trailingPegRatio"] if info.get("trailingPegRatio") is not None else None,
+                "peg_ratio": peg_ratio(info, yh.estimates if yh else None, currency_rates),
                 "profit_margins": info["profitMargins"] * 100.0 if info.get("profitMargins") is not None else None,
                 "gross_margin": info["grossMargins"] * 100.0 if info.get("grossMargins") is not None else None,
                 "operating_margin": info["operatingMargins"] * 100.0

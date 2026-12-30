@@ -10,6 +10,9 @@ PENCE_CURRENCIES = frozenset({"GBp", "GBX"})
 # Evidence and scope: docs/reviews/2026-10-12-valuation-currency-fixes.md.
 STATEMENT_CURRENCY_OVERRIDES = {"PBR": "USD", "VALE": "USD"}
 
+# From the last reported year to the end of the next one, as far as Yahoo's EPS estimates reach.
+PEG_GROWTH_YEARS = 2
+
 
 def number(value) -> float | None:
     if isinstance(value, (int, float)) and not isinstance(value, bool) and isfinite(value):
@@ -36,6 +39,24 @@ def currency_factor(source: str | None, target: str | None, rates: dict) -> floa
     if source_rate is None or target_rate is None or source_rate <= 0 or target_rate <= 0:
         return None
     return source_rate / target_rate
+
+
+def peg_ratio(info: dict, estimates: dict | None, rates: dict) -> float | None:
+    """Price over last fiscal year's EPS, divided by the yearly EPS growth analysts expect from there, in percent.
+
+    None without a profit at both ends, when no growth is expected, or when the EPS
+    currency can't be converted.
+    """
+    forecasts = (estimates or {}).get("earnings_estimate") or {}
+    this_year, next_year = forecasts.get("0y") or {}, forecasts.get("+1y") or {}
+    price = number(info.get("currentPrice"))
+    fx = currency_factor(this_year.get("currency"), info.get("currency"), rates)
+    # Not trailing EPS: it already holds part of the growth, and one-off gains analysts leave out.
+    start, end = number(this_year.get("yearAgoEps")), number(next_year.get("avg"))
+    if price is None or fx is None or start is None or end is None or not 0 < start < end:
+        return None
+    growth_pct = ((end / start) ** (1 / PEG_GROWTH_YEARS) - 1) * 100
+    return price / (start * fx) / growth_pct
 
 
 def valuation_metrics(symbol: str, info: dict, rates: dict, fcf: TrailingFcf | None) -> dict:

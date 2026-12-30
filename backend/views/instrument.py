@@ -15,7 +15,7 @@ from backend.utils.fcf import trailing_fcf
 from backend.utils.form13f import _get_form13f_for_instruments, estimated_holder_flow
 from backend.utils.pe_history import basis_matches, harmonic_mean_pe, pe_series
 from backend.utils.piotroski import get_piotroski_f_score
-from backend.utils.valuation import valuation_metrics
+from backend.utils.valuation import peg_ratio, valuation_metrics
 from backend.utils.roic import get_roic
 from backend.views._etf_overlay import apply_derived_to_instrument, fund_derived_metrics
 from backend.views._shared import get_rates
@@ -312,7 +312,7 @@ async def get_instrument(
         **valuation_metrics(instrument.yahoo_symbol, yd, currency_rates, fcf),
         "peRatio": yd.get("trailingPE"),
         "forwardPE": yd.get("forwardPE"),
-        "pegRatio": yd.get("trailingPegRatio"),
+        "pegRatio": peg_ratio(yd, instrument.yahoo.estimates if instrument.yahoo else None, currency_rates),
         # Funds report beta3Year instead of beta; same quantity, 3y rather than 5y window.
         "beta": yd.get("beta") if yd.get("beta") is not None else yd.get("beta3Year"),
         "dividendYield": yd.get("dividendYield"),

@@ -6,7 +6,7 @@ import pytest
 
 from backend.utils.dcf import _compute_dcf_full
 from backend.utils.fcf import TrailingFcf
-from backend.utils.valuation import valuation_metrics
+from backend.utils.valuation import peg_ratio, valuation_metrics
 
 
 def info(**changes):
@@ -134,3 +134,64 @@ def test_dcf_same_currency_still_computes_and_unknown_currency_is_explained():
     result = _compute_dcf_full(instrument("TEST", financialCurrency=None), {}, {})
     assert result["price"] is None
     assert "currency" in result["unavailable_reason"]
+
+
+
+RATES = {"USD": 0.75, "GBp": 0.01}
+
+
+def expected_eps(last_year, next_year, currency="USD"):
+    """Analyst estimates: EPS of the last reported year, and the average forecast for the year after this one."""
+    this_year = {"yearAgoEps": last_year, "avg": 0.01, "currency": currency}
+    return {"earnings_estimate": {"0y": this_year, "+1y": {"avg": next_year, "currency": currency}}}
+
+
+def quote(price=30, currency="USD"):
+    # The trailing P/E is there to be ignored.
+    return {"currentPrice": price, "currency": currency, "trailingPE": 1}
+
+
+@pytest.mark.parametrize(
+    "price, last_year, next_year, expected",
+    [
+        (30, 1.00, 1.44, 1.5),  # 1.00 -> 1.20 -> 1.44 is 20% a year: 30 / 20
+        (30, 1.00, 1.21, 3.0),  # 10% a year: 30 / 10
+        (25, 0.50, 2.00, 0.5),  # doubling every year: 50 / 100
+    ],
+)
+def test_peg_divides_the_pe_by_yearly_growth_in_percent(price, last_year, next_year, expected):
+    assert peg_ratio(quote(price), expected_eps(last_year, next_year), RATES) == pytest.approx(expected)
+
+
+def test_peg_ignores_a_one_off_gain_in_trailing_earnings():
+    # Boeing, December 2026: last year 1.19, next year 2.07, so 31.9% a year. At 160 that is 134 times last year's
+    # earnings and a PEG of 4.2. Trailing EPS of 9.69 holds a one-off gain and would make it look like 0.5.
+    boeing = {"currentPrice": 160, "currency": "USD", "trailingPE": 160 / 9.69, "trailingEps": 9.69}
+    assert peg_ratio(boeing, expected_eps(1.19, 2.07), RATES) == pytest.approx(4.2, abs=0.05)
+
+
+def test_peg_converts_estimates_into_the_quote_currency():
+    # A share at 3,000p against forecasts in dollars at 0.75 pounds: $1.00 is 75p, so the P/E is 40 and growth is 20%.
+    assert peg_ratio(quote(3000, "GBp"), expected_eps(1.00, 1.44), RATES) == pytest.approx(2.0)
+    # In pounds, £1.00 is 100p and the P/E is 30.
+    assert peg_ratio(quote(3000, "GBp"), expected_eps(1.00, 1.44, "GBP"), RATES) == pytest.approx(1.5)
+
+
+@pytest.mark.parametrize(
+    "info, estimates",
+    [
+        (quote(), expected_eps(2.0, 2.0)),  # no growth to pay for
+        (quote(), expected_eps(2.0, 1.5)),  # shrinking: a negative PEG would pass as cheap
+        (quote(), expected_eps(-1.0, 2.0)),  # growth from a loss has no percentage
+        (quote(), expected_eps(1.0, -2.0)),
+        (quote(), expected_eps(1.0, 1.44, "UAH")),  # no exchange rate
+        (quote(), expected_eps(1.0, 1.44, None)),
+        (quote(None), expected_eps(1.0, 1.44)),
+        (quote(), expected_eps(None, 1.44)),
+        (quote(), expected_eps(1.0, None)),
+        (quote(), {}),
+        (quote(), None),
+    ],
+)
+def test_peg_is_unknown_without_profit_growth_and_a_rate(info, estimates):
+    assert peg_ratio(info, estimates, RATES) is None

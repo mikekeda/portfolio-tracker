@@ -8,6 +8,7 @@ import pytest
 from sqlalchemy import select
 
 from backend.utils.dcf import _compute_dcf_full
+from backend.views import chart as chart_view
 from backend.views import instrument as detail_view
 from backend.views import portfolio as holdings_view
 from models import FeaturesDaily, HoldingDaily, Instrument, InstrumentYahoo
@@ -40,7 +41,13 @@ def test_shared_valuation_reaches_detail_holdings_and_features(monkeypatch):
                         info={"currency": "USD", "financialCurrency": financial_currency,
                               "marketCap": 1000, "currentPrice": 10, "sharesOutstanding": 100,
                               "totalDebt": 200, "totalCash": 50, "ebitda": 100, "totalRevenue": 500,
-                              "enterpriseValue": 999999, "enterpriseToEbitda": 999, "priceToBook": 999},
+                              "enterpriseValue": 999999, "enterpriseToEbitda": 999, "priceToBook": 999,
+                              "trailingPE": 3, "pegRatio": 999},
+                        # The price of 10 is 20 times last year's EPS, and 20% yearly growth makes that a PEG of 1
+                        estimates={"earnings_estimate": {
+                            "0y": {"yearAgoEps": 0.5, "avg": 0.6, "currency": "USD"},
+                            "+1y": {"avg": 0.72, "currency": "USD"},
+                        }},
                         cashflow={"2025-12-31": {"Free Cash Flow": 100}},
                         income_stmt={"2025-12-31": {"Total Revenue": 500}},
                         **{key: {} for key in ("balance_sheet", "earnings", "recommendations",
@@ -61,6 +68,9 @@ def test_shared_valuation_reaches_detail_holdings_and_features(monkeypatch):
                     assert holding["free_cashflow_yield"] == pytest.approx(expected_yield)
                     assert holding["ps_ratio"] == detail["fundamentals"]["priceToSalesTtm"]
                     assert holding["net_debt_to_ebitda"] == detail["fundamentals"]["netDebtToEbitda"]
+                    assert detail["fundamentals"]["pegRatio"] == holding["peg_ratio"] == pytest.approx(1)
+                    chart = await chart_view.get_chart_fundamentals(symbol, session=session)
+                    assert chart["data"][symbol]["peg"] == pytest.approx(1)
                     assert detail["fundamentals"]["priceToBook"] is None
                     assert detail["fundamentals"]["enterpriseValue"] != 999999
                     if symbol == "PBR":
@@ -69,6 +79,7 @@ def test_shared_valuation_reaches_detail_holdings_and_features(monkeypatch):
                     session.add(FeaturesDaily(**_row_from_holding(holding, id_)))
                 await session.commit()
                 rows = (await session.scalars(select(FeaturesDaily).order_by(FeaturesDaily.instrument_id))).all()
+                assert rows[0].peg == rows[1].peg == pytest.approx(1)
                 assert rows[0].fcf_yield == pytest.approx(12)
                 assert rows[1].fcf_yield == pytest.approx(10)
                 assert rows[1].dcf_price is None

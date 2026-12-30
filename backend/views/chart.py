@@ -10,6 +10,7 @@ from sqlalchemy.orm import selectinload
 from backend.app import get_db_session
 from backend.screener_config import get_screener_config
 from backend.utils.roic import get_roic
+from backend.utils.valuation import peg_ratio
 from backend.views._shared import PRICE_COLUMN, get_rates
 from config import TIMEZONE
 from models import HoldingDaily, Instrument, InstrumentMetricsDaily, PricesDaily
@@ -81,6 +82,7 @@ async def get_chart_fundamentals(symbols: str, session: AsyncSession = Depends(g
         select(Instrument).where(Instrument.yahoo_symbol.in_(symbol_list)).options(selectinload(Instrument.yahoo))
     )
     instruments = result.scalars().all()
+    currency_rates = await get_rates(session)
 
     data: dict[str, dict[str, Any]] = {sym: _empty_fundamentals() for sym in symbol_list}
     for instrument in instruments:
@@ -91,7 +93,7 @@ async def get_chart_fundamentals(symbols: str, session: AsyncSession = Depends(g
             "market_cap": info.get("marketCap"),
             "pe": info.get("trailingPE"),
             "fwd_pe": info.get("forwardPE"),
-            "peg": info.get("trailingPegRatio"),
+            "peg": peg_ratio(info, instrument.yahoo.estimates, currency_rates) if instrument.yahoo else None,
             "roic": get_roic(info, instrument.yahoo.balance_sheet, instrument.yahoo.income_stmt) if instrument.yahoo else None,
             "revenue_growth": _scale_pct(info.get("revenueGrowth")),
             "profit_margins": _scale_pct(info.get("profitMargins")),
