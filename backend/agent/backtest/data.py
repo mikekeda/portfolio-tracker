@@ -40,6 +40,7 @@ SEC_FUNDAMENTAL_STALENESS_DAYS = 45
 MIN_HISTORY_DAYS = 252  # a symbol enters the tradable universe after a year of prices
 RISK_WINDOW_DAYS = 504  # trailing window for HRP / risk contributions
 MIN_RISK_OBS = 300
+MAX_CARRIED_ROWS = 5  # longest a close stands in for a missing one: a holiday week, not a suspension
 
 # Statement Tier B columns present on sec_features_daily (no screener / analyst / DCF).
 SEC_FUNDAMENTAL_COLUMNS = (
@@ -281,9 +282,11 @@ def compute_technicals(gbp_prices: pd.DataFrame) -> dict[str, pd.DataFrame]:
     sma200 = p.rolling(200, min_periods=200).mean()
     returns = p.pct_change()
 
-    mom_6m = p / p.shift(126) - 1
+    # Rows cover every market, so the one looked back to can be a holiday for this stock: use its last close.
+    last = p.ffill(limit=MAX_CARRIED_ROWS)
+    mom_6m = p / last.shift(126) - 1
     tech = {
-        "mom_12_1": p.shift(21) / p.shift(252) - 1,
+        "mom_12_1": last.shift(21) / last.shift(252) - 1,
         "mom_6m": mom_6m,
         "dist_sma200": p / sma200 - 1,
         "dist_sma50": p / sma50 - 1,
@@ -292,7 +295,7 @@ def compute_technicals(gbp_prices: pd.DataFrame) -> dict[str, pd.DataFrame]:
         "vol_90d": returns.rolling(90, min_periods=60).std() * np.sqrt(252),
     }
     if SPY in p.columns:
-        tech["rs_6m_vs_spy"] = mom_6m.sub(mom_6m[SPY], axis=0)
+        tech["rs_6m_vs_spy"] = mom_6m.sub(last[SPY] / last[SPY].shift(126) - 1, axis=0)
     else:
         tech["rs_6m_vs_spy"] = pd.DataFrame(np.nan, index=p.index, columns=p.columns)
     return tech
