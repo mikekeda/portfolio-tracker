@@ -11,7 +11,7 @@ from backend.app import get_db_session
 from backend.screener_config import get_screener_config
 from backend.utils.roic import get_roic
 from backend.utils.valuation import peg_ratio
-from backend.views._shared import PRICE_COLUMN, get_rates
+from backend.views._shared import PRICE_COLUMN, closes_in, get_rates
 from config import TIMEZONE
 from models import HoldingDaily, Instrument, InstrumentMetricsDaily, PricesDaily
 
@@ -20,10 +20,10 @@ router = APIRouter()
 
 @router.get("/api/chart/prices")
 async def get_chart_prices(
-    symbols: str, days: int = 30, session: AsyncSession = Depends(get_db_session)
+    symbols: str, days: int = 30, in_gbp: bool = False, session: AsyncSession = Depends(get_db_session)
 ) -> dict[str, Any]:
-    """Get daily price data for charting."""
-    return await _get_chart_metric(symbols, days, "price", session)
+    """Get daily price data for charting, as quoted or in pounds."""
+    return await _get_chart_metric(symbols, days, "price", session, in_gbp)
 
 
 @router.get("/api/chart/metrics")
@@ -103,7 +103,9 @@ async def get_chart_fundamentals(symbols: str, session: AsyncSession = Depends(g
     return {"symbols": symbol_list, "data": data}
 
 
-async def _get_chart_metric(symbols: str, days: int, metric: str, session: AsyncSession) -> dict[str, Any]:
+async def _get_chart_metric(
+    symbols: str, days: int, metric: str, session: AsyncSession, in_gbp: bool = False
+) -> dict[str, Any]:
     """Get chart data for a specific metric."""
     if not symbols:
         raise HTTPException(status_code=400, detail="No symbols provided")
@@ -114,7 +116,12 @@ async def _get_chart_metric(symbols: str, days: int, metric: str, session: Async
     # Calculate date range
     start_date = datetime.now(TIMEZONE).date() - timedelta(days=days)
 
-    if metric == "price":
+    if in_gbp:
+        chart_data = {
+            symbol: [{"date": day.isoformat(), "value": close} for day, close in closes.items()]
+            for symbol, closes in (await closes_in(session, symbol_list, start_date)).items()
+        }
+    elif metric == "price":
         # Get price data from database
         result = await session.execute(
             select(

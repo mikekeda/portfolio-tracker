@@ -1,21 +1,25 @@
 """
 Shared view-layer helpers used across multiple routers:
-currency rate lookup, historical trend calculation, and the PRICE_COLUMN constant.
+currency rates, closes in one currency, historical trend calculation, and the PRICE_COLUMN constant.
 """
 
-from datetime import datetime
+from datetime import date, datetime, timedelta
+from typing import Collection
 
 import numpy as np
 from dateutil.relativedelta import relativedelta
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.utils.fx import latest_rates_to_gbp
+from backend.utils.fx import FX_SCAN_WINDOW_DAYS, latest_rates_to_gbp, rate_history, rate_on
 from backend.utils.pe_history import BASIS_LOOKBACK_MONTHS, basis_matches, harmonic_mean_pe, pe_series
 from config import CURRENCIES, GBP_FACTORS, PRICE_FIELD, TIMEZONE
-from models import HoldingDaily, PricesDaily
+from data import QQQ, SP500
+from models import HoldingDaily, Instrument, PricesDaily
 
 # SQLAlchemy column expression for the configured price field (used in chart and portfolio queries)
 PRICE_COLUMN = getattr(PricesDaily, PRICE_FIELD.lower().replace(" ", "_") + "_price").label("price")
+
 
 async def get_rates(session: AsyncSession) -> dict[str, float]:
     """Latest available exchange rate into GBP per currency, including pence units.
@@ -24,6 +28,38 @@ async def get_rates(session: AsyncSession) -> dict[str, float]:
     valuing a foreign holding at parity silently inflates the whole portfolio.
     """
     return {**GBP_FACTORS, **await latest_rates_to_gbp(session, CURRENCIES)}
+
+
+async def closes_in(
+    session: AsyncSession, symbols: Collection[str], start: date, currency: str = "GBP"
+) -> dict[str, dict[date, float]]:
+    """Closes per symbol from `start` on, oldest first, converted at the exchange rate of each day.
+
+    A day without a rate uses the last one known; days before the first rate are left out.
+    """
+    # Index members are priced for market breadth without being instruments; both indices trade in dollars.
+    quoted = dict.fromkeys({*SP500, *QQQ}.intersection(symbols), "USD")
+    quoted |= {
+        row.yahoo_symbol: row.currency
+        for row in await session.execute(
+            select(Instrument.yahoo_symbol, Instrument.currency).where(Instrument.yahoo_symbol.in_(symbols))
+        )
+    }
+    rates = await rate_history(session, [*quoted.values(), currency], start - timedelta(days=FX_SCAN_WINDOW_DAYS))
+
+    def to_gbp(source: str, day: date) -> float | None:
+        return GBP_FACTORS.get(source) or rate_on(rates[source], day)
+
+    closes: dict[str, dict[date, float]] = {symbol: {} for symbol in symbols}
+    for row in await session.execute(
+        select(PricesDaily.symbol, PricesDaily.date, PRICE_COLUMN)
+        .where(PricesDaily.symbol.in_(quoted), PricesDaily.date >= start)
+        .order_by(PricesDaily.date)
+    ):
+        source, target = to_gbp(quoted[row.symbol], row.date), to_gbp(currency, row.date)
+        if source and target:
+            closes[row.symbol][row.date] = row.price * source / target
+    return closes
 
 
 def calculate_historical_trends(holding: HoldingDaily) -> dict[str, float | bool | None]:

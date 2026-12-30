@@ -20,6 +20,7 @@ import {
   YAxis
 } from 'recharts';
 import { renderCountryWithFlag } from '../utils/countryUtils';
+import { nativePrice } from '../utils/currency';
 import { ytdDays } from '../utils/dates';
 import { useHideAmounts, MASK } from '../context/HideAmountsContext';
 import { getPsThresholds } from '../utils/valuationUtils';
@@ -1060,7 +1061,7 @@ const Stock = () => {
     'Fwd PE': f.peRatio != null && f.forwardPE != null
       ? `Forward PE (next 12-month estimates) · Trailing: ${Math.round(f.peRatio)}`
       : 'Forward PE based on next 12-month earnings estimates',
-    'PEG': 'PE divided by expected earnings growth rate · Green < 1.5, Red > 3',
+    'PEG': 'Price / last fiscal year\'s EPS, divided by the yearly EPS growth expected over two years · Green < 1.5, Red > 3',
     'Dividend': 'Annual dividend yield',
     'Beta': 'Stock volatility vs market (1 = market) · Green < 1, Red > 2',
     'Debt': 'Total debt',
@@ -1898,7 +1899,7 @@ const Stock = () => {
         })()}
 
         <div className="panel" id="sec-price">
-          <h3>Price {priceMetric === 'price_pct_change' ? '(%)' : ''}</h3>
+          <h3>Price {priceMetric === 'price_pct_change' ? `(%, in ${nativePrice(0, i.currency).symbol})` : ''}</h3>
           <PanelSpan span={priceSpan} />
           <div className="inline-controls" style={{ opacity: chartLoading ? 0.6 : 1, pointerEvents: chartLoading ? 'none' : 'auto' }}>
             <div className="stock-segmented">

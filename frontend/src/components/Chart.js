@@ -149,7 +149,8 @@ const Chart = () => {
 
         let response;
         if (selectedMetric === 'price' || selectedMetric === 'price_pct_change') {
-          response = await portfolioAPI.getChartPrices(selectedSymbols, daysParam);
+          // Gains are compared with each other, so they need one currency
+          response = await portfolioAPI.getChartPrices(selectedSymbols, daysParam, selectedMetric === 'price_pct_change');
         } else {
           response = await portfolioAPI.getChartMetrics(selectedSymbols, daysParam, selectedMetric);
         }
@@ -327,6 +328,9 @@ const Chart = () => {
   // Generate colors for chart lines
   const colors = ['#8884d8', '#82ca9d', '#ffc658', '#ff7300', '#ff0000', '#00ff00', '#0000ff', '#ffff00', '#ff00ff', '#00ffff'];
 
+  // Symbols we hold prices for but no currency come back empty when asked for in pounds.
+  const withoutLine = selectedSymbols.filter(symbol => rawSeries[symbol]?.length === 0);
+
   // Return for the selected metric over the visible range.
   // rawSeries holds the backend response as-is: raw prices for price /
   // price_pct_change, and absolute values (PE, profit, etc.) for other metrics.
@@ -424,7 +428,7 @@ const Chart = () => {
       },
       {
         key: 'return',
-        label: 'Return',
+        label: { price: 'Return (own currency)', price_pct_change: 'Return (£)' }[selectedMetric] ?? 'Return',
         tooltip: 'Change in the selected metric over the chosen range',
         value: (sym) => returns[sym],
         render: (sym) => {
@@ -457,7 +461,7 @@ const Chart = () => {
       {
         key: 'peg',
         label: 'PEG',
-        tooltip: 'PEG ratio: forward PE divided by expected earnings growth rate. Below 1 = potentially undervalued for the growth, above 2 = expensive even for a growth story',
+        tooltip: 'PEG ratio: price / last fiscal year\'s EPS, divided by the yearly EPS growth expected over two years. Below 1 = potentially undervalued for the growth, above 2 = expensive even for a growth story',
         value: (sym) => fundamentals[sym]?.peg ?? null,
         render: (_s, f) => formatRatio(f.peg),
       },
@@ -682,7 +686,7 @@ const Chart = () => {
           <label>Metric:</label>
           <select value={selectedMetric} onChange={(e) => setSelectedMetric(e.target.value)}>
             <option value="price">Price</option>
-            <option value="price_pct_change">Price % Change</option>
+            <option value="price_pct_change">Price % Change (in £)</option>
             <option value="pe_ratio">P/E Ratio</option>
             <option value="institutional">Institutional Ownership (%)</option>
             <option value="profit">Profit (£)</option>
@@ -748,6 +752,10 @@ const Chart = () => {
 
         {!loading && !error && chartData.length === 0 && selectedSymbols.length > 0 && (
           <div className="no-data">No {getMetricDisplayName(selectedMetric).toLowerCase()} data available for selected stocks</div>
+        )}
+
+        {!loading && !error && selectedMetric === 'price_pct_change' && withoutLine.length > 0 && (
+          <div className="no-data">No price in £ for {withoutLine.join(', ')}. Choose the Price metric to see it as quoted.</div>
         )}
 
         {!loading && !error && selectedSymbols.length === 0 && (

@@ -94,10 +94,10 @@ export const portfolioAPI = {
     return response.data;
   },
 
-  // Get chart price data
-  getChartPrices: async (symbols, days = 30) => {
+  // Get chart price data, as quoted or converted to pounds
+  getChartPrices: async (symbols, days = 30, inGbp = false) => {
     const symbolsParam = Array.isArray(symbols) ? symbols.join(',') : symbols;
-    const response = await apiClient.get(`/api/chart/prices?symbols=${symbolsParam}&days=${days}`);
+    const response = await apiClient.get(`/api/chart/prices?symbols=${symbolsParam}&days=${days}&in_gbp=${inGbp}`);
     return response.data;
   },
 

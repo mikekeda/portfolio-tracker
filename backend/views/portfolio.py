@@ -1,5 +1,4 @@
 import asyncio
-from collections import defaultdict
 from datetime import date, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, Optional
@@ -42,8 +41,8 @@ from backend.utils.thesis_rules import attach_thesis_rule_eval
 from backend.utils.technical import calculate_technical_indicators_for_symbols
 from backend.views._etf_overlay import overlay_etf_derived
 from backend.views._shared import (
-    PRICE_COLUMN,
     calculate_historical_trends,
+    closes_in,
     get_rates,
 )
 from config import BENCHES, DAYS_PER_YEAR, TAG_CLUSTER_SOFT_CAPS, TIMEZONE, VIX
@@ -775,21 +774,8 @@ async def get_portfolio_history(
     if not snapshots:
         return {"history": [], "days": days, "benchmark": BENCHES}
 
-    bench_res = await session.execute(
-        select(PricesDaily.date, PRICE_COLUMN, PricesDaily.symbol)
-        .where(
-            PricesDaily.symbol.in_(BENCHES),
-            PricesDaily.date >= snapshots[0].date,  # earliest date in the window
-        )
-        .order_by(PricesDaily.date)
-    )
-    bench_rows = bench_res.all()
-    daily_bench: dict[str, dict[date, float]] = defaultdict(lambda: defaultdict(float))
-    bench_prices = defaultdict(list)
-    for bench_row in bench_rows:
-        daily_bench[bench_row.symbol][bench_row.date] = bench_row.price
-        bench_prices[bench_row.symbol].append(bench_row.price)
-    benches_base_price = {symbol: bench_price[0] for symbol, bench_price in bench_prices.items()}
+    daily_bench = await closes_in(session, BENCHES, snapshots[0].date)
+    benches_base_price = {symbol: next(iter(closes.values())) for symbol, closes in daily_bench.items() if closes}
 
     # Zero-index every line at the window start so the chart answers
     # "return within this time window" for portfolio and benchmarks alike.
@@ -888,28 +874,10 @@ async def get_portfolio_underwater(
     # Benchmark underwater is computed over each benchmark's own trading-day
     # series from portfolio inception (so the peak does not reset for shorter windows),
     # then aligned to portfolio dates via forward-fill.
-    bench_res = await session.execute(
-        select(PricesDaily.date, PRICE_COLUMN, PricesDaily.symbol)
-        .where(
-            PricesDaily.symbol.in_(BENCHES),
-            PricesDaily.date >= snap_rows[0].date,  # Start from inception
-            PricesDaily.date <= portfolio_dates[-1],
-        )
-        .order_by(PricesDaily.date)
-    )
-    bench_by_symbol: dict[str, list[tuple[date, float]]] = defaultdict(list)
-    for row in bench_res.all():
-        bench_by_symbol[row.symbol].append((row.date, row.price))
-
     bench_uw_by_date: dict[str, dict[date, float]] = {}
-    for symbol in BENCHES:
-        rows = bench_by_symbol.get(symbol, [])
-        if not rows:
-            bench_uw_by_date[symbol] = {}
-            continue
-        prices = [p for _, p in rows]
-        uw = underwater_series(prices)
-        bench_uw_by_date[symbol] = {d: uw_val for (d, _), uw_val in zip(rows, uw) if uw_val is not None}
+    for symbol, closes in (await closes_in(session, BENCHES, snap_rows[0].date)).items():
+        uw = underwater_series(list(closes.values()))
+        bench_uw_by_date[symbol] = {d: uw_val for d, uw_val in zip(closes, uw) if uw_val is not None}
 
     last_bench_uw = {symbol: 0.0 for symbol in BENCHES}
     history: list[dict[str, Any]] = []

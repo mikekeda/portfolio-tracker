@@ -70,7 +70,7 @@ const UnderwaterChart = ({ timeRange }) => {
   return (
     <div className={`chart-panel underwater-panel ${loading ? 'loading' : ''}`}>
       <div className="underwater-header">
-        <h3>Underwater (drawdown from peak)</h3>
+        <h3>Underwater (drawdown from peak, in £)</h3>
         <div className="underwater-legend">
           <span className="uw-legend-item">
             <span className="uw-legend-swatch uw-swatch-portfolio" />

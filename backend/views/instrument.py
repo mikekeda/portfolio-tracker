@@ -18,7 +18,7 @@ from backend.utils.piotroski import get_piotroski_f_score
 from backend.utils.valuation import peg_ratio, valuation_metrics
 from backend.utils.roic import get_roic
 from backend.views._etf_overlay import apply_derived_to_instrument, fund_derived_metrics
-from backend.views._shared import get_rates
+from backend.views._shared import closes_in, get_rates
 from config import BENCHES, PRICE_FIELD, TIMEZONE
 from data import STOCKS_DELISTED
 from models import (
@@ -227,18 +227,10 @@ async def _chart_payload(session: AsyncSession, instrument: Instrument, start_da
         for o in orders_result.scalars().all()
     }
 
-    # Benchmark closes for the "% change vs index" overlay (skipped when the
-    # instrument is itself a benchmark)
-    bench_symbols = [b for b in BENCHES if b != symbol]
-    benchmarks: dict[str, dict[str, float]] = {b: {} for b in bench_symbols}
-    if bench_symbols:
-        bench_result = await session.execute(
-            select(PricesDaily)
-            .where(PricesDaily.symbol.in_(bench_symbols), PricesDaily.date >= start_date)
-            .order_by(PricesDaily.date.asc())
-        )
-        for p in bench_result.scalars().all():
-            benchmarks[p.symbol][p.date.isoformat()] = getattr(p, price_attr)
+    # Benchmarks for the "% change vs index" overlay (skipped when the instrument is
+    # itself one), in the currency its own price line is drawn in.
+    bench_closes = await closes_in(session, [b for b in BENCHES if b != symbol], start_date, instrument.currency)
+    benchmarks = {b: {day.isoformat(): close for day, close in closes.items()} for b, closes in bench_closes.items()}
 
     yh = instrument.yahoo
     pes = (yh.pes or {}) if yh else {}
