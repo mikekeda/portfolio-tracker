@@ -10,7 +10,7 @@ from dateutil.relativedelta import relativedelta
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.utils.fx import latest_rates_to_gbp
-from backend.utils.pe_history import basis_matches, harmonic_mean_pe, pe_series
+from backend.utils.pe_history import BASIS_LOOKBACK_MONTHS, basis_matches, harmonic_mean_pe, pe_series
 from config import CURRENCIES, PRICE_FIELD, TIMEZONE
 from models import HoldingDaily, PricesDaily
 
@@ -87,7 +87,9 @@ def calculate_historical_trends(holding: HoldingDaily) -> dict[str, float | bool
         trends["pe_basis_matches"] = basis_matches(series, today, current_pe)
     if trends["pe_basis_matches"]:
         one_year_ago = today - relativedelta(years=1)
-        past_pe = next((pe for d, pe in reversed(series) if d <= one_year_ago), None)
+        # Loss-making years leave gaps, and the last P/E before one says nothing about the past year.
+        oldest = one_year_ago - relativedelta(months=BASIS_LOOKBACK_MONTHS)
+        past_pe = next((pe for d, pe in reversed(series) if oldest <= d <= one_year_ago), None)
         if past_pe:
             trends["pe_1y_trend_pct"] = (current_pe / past_pe - 1) * 100
 

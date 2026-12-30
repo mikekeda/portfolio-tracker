@@ -82,8 +82,7 @@ app.conf.beat_schedule = {
         "schedule": crontab(minute=30, hour=1),
         "args": (),
     },
-    # Update PE data from Macrotrends: Daily at 2 AM UTC (night time)
-    # Runs every day at 2:00 AM UTC to update PE history for instruments with oldest data
+    # P/E history from Wisesheets, daily at 02:00 UTC: about 100 instruments a night, each in its turn
     "update_pe_data_nightly": {
         "task": "celery_tasks.tasks.update_pe_data_task",
         "schedule": crontab(minute=0, hour=2),

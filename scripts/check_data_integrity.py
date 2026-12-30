@@ -32,9 +32,9 @@ STALE_METRICS_DAYS = 2    # held instruments should get metrics every run
 # SEC 10-Q deadline is 40-45 days after quarter end, so a PR placeholder older
 # than that without a canonical row means the supersede path or a route failed.
 STALE_PR_DAYS = 45
-# A successful Wisesheets scrape leaves a year-end forward-estimate key, so a
-# newest pes key this far in the past means the scrape has failed for months.
-STALE_PE_DAYS = 120
+# Half-yearly reporters publish up to three months after the period ends, so their newest
+# P/E is up to nine months old; past that the refresh is not reaching the symbol.
+STALE_PE_DAYS = 280
 # The refresh runs weekly; a gap past this means it stopped, whether or not
 # the index itself moved (an unchanged fetch still stamps updated_at).
 STALE_ETF_HOLDING_DAYS = 30
@@ -586,10 +586,16 @@ CHECKS: list[tuple[str, str, str, str]] = [
         "Commodity ETCs Yahoo mislabels EQUITY are excluded via the earnings requirement.",
         f"""
         SELECT i.yahoo_symbol,
-               (SELECT max(k) FROM jsonb_object_keys(coalesce(y.pes, '{{}}'::jsonb)) k) AS last_pe_key,
+               p.last_pe_key,
                h.instrument_id IS NOT NULL AS held
         FROM instruments i
         JOIN instruments_yahoo y ON y.instrument_id = i.id
+        -- Points without a price are single-period ratios that no statistic uses.
+        CROSS JOIN LATERAL (
+            SELECT max(e.day) AS last_pe_key
+            FROM jsonb_each(coalesce(y.pes, '{{}}'::jsonb)) AS e(day, point)
+            WHERE e.point->>'stock_price' IS NOT NULL
+        ) p
         LEFT JOIN (
             SELECT instrument_id FROM holdings_daily
             WHERE date = (SELECT max(date) FROM holdings_daily) AND quantity > 0
@@ -598,12 +604,11 @@ CHECKS: list[tuple[str, str, str, str]] = [
           AND i.yahoo_symbol != ALL(:wisesheets_no_pe)
           AND (
             (h.instrument_id IS NOT NULL
-             AND (y.pes IS NULL OR y.pes = '{{}}'::jsonb)
+             AND p.last_pe_key IS NULL
              AND y.earnings IS NOT NULL AND y.earnings != '{{}}'::jsonb)
-            OR (SELECT max(k) FROM jsonb_object_keys(coalesce(y.pes, '{{}}'::jsonb)) k)
-               < (CURRENT_DATE - {STALE_PE_DAYS})::text
+            OR p.last_pe_key < (CURRENT_DATE - {STALE_PE_DAYS})::text
           )
-        ORDER BY (h.instrument_id IS NOT NULL) DESC, last_pe_key NULLS FIRST
+        ORDER BY (h.instrument_id IS NOT NULL) DESC, p.last_pe_key NULLS FIRST
         """,
     ),
     (

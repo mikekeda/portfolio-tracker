@@ -65,7 +65,8 @@ def quarterly(*newest_first):
     """{date: P/E} for quarter ends counting back from three weeks ago."""
     latest = TODAY - relativedelta(weeks=3)
     return {
-        (latest - relativedelta(months=3 * age)).isoformat(): {"pe_ratio": pe} for age, pe in enumerate(newest_first)
+        (latest - relativedelta(months=3 * age)).isoformat(): {"stock_price": 100.0, "pe_ratio": pe}
+        for age, pe in enumerate(newest_first)
     }
 
 
@@ -89,11 +90,19 @@ def test_one_year_trend_compares_with_the_last_figure_known_a_year_ago():
     )
 
 
+def test_no_one_year_trend_from_a_figure_that_is_years_old():
+    # Profitable now and two years ago, with losses in between: nothing to compare a year back.
+    history = quarterly(20, 20) | {(TODAY - relativedelta(years=2)).isoformat(): {"stock_price": 100.0, "pe_ratio": 60}}
+    result = trends(pes=history, trailing_pe=20)
+    assert result["pe_basis_matches"] is True
+    assert result["pe_1y_trend_pct"] is None
+
+
 def test_forward_estimates_and_losses_do_not_count_as_history():
     history = quarterly(*[20] * 8)
-    history[(TODAY + relativedelta(months=6)).isoformat()] = {"pe_ratio": 5}
-    history[(TODAY - relativedelta(months=2)).isoformat()] = {"pe_ratio": -8}
-    history[(TODAY - relativedelta(years=6)).isoformat()] = {"pe_ratio": 500}
+    history[(TODAY + relativedelta(months=6)).isoformat()] = {"stock_price": 100.0, "pe_ratio": 5}
+    history[(TODAY - relativedelta(months=2)).isoformat()] = {"stock_price": 100.0, "pe_ratio": -8}
+    history[(TODAY - relativedelta(years=6)).isoformat()] = {"stock_price": 100.0, "pe_ratio": 500}
     result = trends(pes=history, trailing_pe=20)
     assert result["avg_pe"] == pytest.approx(20)
     assert result["pe_1y_trend_pct"] == pytest.approx(0)

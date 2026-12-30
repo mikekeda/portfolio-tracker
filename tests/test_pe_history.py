@@ -29,7 +29,7 @@ TODAY = date(2026, 8, 2)
 
 
 def pes(*pairs):
-    return {day: {"pe_ratio": pe} for day, pe in pairs}
+    return {day: {"stock_price": 100.0, "pe_ratio": pe} for day, pe in pairs}
 
 
 def quarterly(count, pe, start_year=2026, start_month=6):
@@ -37,7 +37,7 @@ def quarterly(count, pe, start_year=2026, start_month=6):
     out = {}
     year, month = start_year, start_month
     for _ in range(count):
-        out[date(year, month, 30).isoformat()] = {"pe_ratio": pe}
+        out[date(year, month, 30).isoformat()] = {"stock_price": 100.0, "pe_ratio": pe}
         month -= 3
         if month <= 0:
             month += 12
@@ -50,6 +50,12 @@ def test_pe_series_excludes_forward_estimates_and_stale_points():
     got = pe_series(data, TODAY, years=5)
     # The 2026-12-31 key is a Wisesheets forward estimate; 2019 is outside 5y.
     assert [d.isoformat() for d, _ in got] == ["2026-06-30"], got
+
+
+def test_pe_series_leaves_out_ratios_measured_on_one_quarter():
+    # Stored without a price: Uber's December 2025 quarter alone reads 145.9, its twelve months 17.0.
+    data = pes(("2025-12-31", 17.0)) | {"2026-03-31": {"stock_price": None, "ttm_eps": None, "pe_ratio": 145.9}}
+    assert pe_series(data, TODAY, years=5) == [(date(2025, 12, 31), 17.0)]
 
 
 def test_pe_series_drops_non_positive_and_sorts_oldest_first():

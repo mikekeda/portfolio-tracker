@@ -1,8 +1,9 @@
 """Historical P/E helpers shared by the InstrumentYahoo model and the view layer.
 
-`InstrumentYahoo.pes` is a {"YYYY-MM-DD": {"pe_ratio": float, …}} map merged from
-Macrotrends and Wisesheets. Keys dated after today are Wisesheets forward
-estimates and never belong in a historical statistic.
+`InstrumentYahoo.pes` is a {"YYYY-MM-DD": {"pe_ratio": float, "stock_price": float, …}}
+map merged from Macrotrends and Wisesheets. A point without a stock_price is an older
+Wisesheets ratio on a single period's earnings, sometimes under the wrong date, or a
+forward estimate; neither belongs in a historical statistic.
 """
 
 from datetime import date, datetime
@@ -34,12 +35,17 @@ def _shift_months(d: date, months: int) -> date:
     return date(year, month + 1, day)
 
 
+def trailing_points(pes: dict[str, Any]) -> dict[str, Any]:
+    """The points of `pes` measured on twelve months of earnings."""
+    return {day: entry for day, entry in pes.items() if entry["stock_price"] is not None}
+
+
 def pe_series(pes: dict[str, Any], today: date, years: int) -> list[tuple[date, float]]:
     """Positive historical P/Es within `years` of `today`, oldest first."""
     start = _shift_years(today, years)
 
     series: list[tuple[date, float]] = []
-    for key, entry in pes.items():
+    for key, entry in trailing_points(pes).items():
         period_end = datetime.strptime(key, "%Y-%m-%d").date()
         if period_end < start or period_end > today:
             continue

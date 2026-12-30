@@ -105,7 +105,7 @@ SCREENER_CUTOVERS = (
     date(2026, 7, 30),  # currency-correct FCF, fixed BB-width percentile, margin gates, reweighting
     date(2026, 8, 23),  # fcf_margin/fcf_yield moved off Yahoo's levered freeCashflow (utils/fcf.py)
     date(2026, 12, 2),  # Yahoo stopped sending PEG, so both PEG screeners failed for everyone
-    date(2026, 12, 30),  # PEG computed from EPS estimates
+    date(2026, 12, 30),  # PEG computed from EPS estimates; P/E history on twelve months of earnings
 )
 
 

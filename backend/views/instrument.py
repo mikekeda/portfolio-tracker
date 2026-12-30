@@ -13,7 +13,7 @@ from backend.utils.dcf import get_dcf_analyses, get_effective_betas
 from backend.utils.etf_aggregates import MIN_COVERAGE
 from backend.utils.fcf import trailing_fcf
 from backend.utils.form13f import _get_form13f_for_instruments, estimated_holder_flow
-from backend.utils.pe_history import basis_matches, harmonic_mean_pe, pe_series
+from backend.utils.pe_history import basis_matches, harmonic_mean_pe, pe_series, trailing_points
 from backend.utils.piotroski import get_piotroski_f_score
 from backend.utils.valuation import peg_ratio, valuation_metrics
 from backend.utils.roic import get_roic
@@ -248,7 +248,7 @@ async def _chart_payload(session: AsyncSession, instrument: Instrument, start_da
         "orders": orders,
         "benchmarks": benchmarks,
         "pe_history": {
-            k: v["pe_ratio"] for k, v in pes.items() if start_date <= date.fromisoformat(k) <= today
+            k: v["pe_ratio"] for k, v in trailing_points(pes).items() if start_date <= date.fromisoformat(k) <= today
         },
         # Wisesheets forward year-end estimates — charted as a dashed continuation
         "pe_estimates": {k: v["pe_ratio"] for k, v in pes.items() if date.fromisoformat(k) > today},

@@ -1,7 +1,7 @@
 """Detail, holdings and persisted feature rows must use the same valuation basis."""
 
 import asyncio
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from unittest.mock import AsyncMock
 
 import pytest
@@ -28,6 +28,8 @@ def test_shared_valuation_reaches_detail_holdings_and_features(monkeypatch):
         monkeypatch.setattr(view, "get_dcf_analyses", dcf)
     monkeypatch.setattr(holdings_view, "calculate_technical_indicators_for_symbols", AsyncMock(return_value=({}, {})))
 
+    recent = date.today() - timedelta(days=10)
+
     async def check():
         async with postgres_database() as factory:
             async with factory.begin() as session:
@@ -48,10 +50,14 @@ def test_shared_valuation_reaches_detail_holdings_and_features(monkeypatch):
                             "0y": {"yearAgoEps": 0.5, "avg": 0.6, "currency": "USD"},
                             "+1y": {"avg": 0.72, "currency": "USD"},
                         }},
+                        pes={
+                            recent.isoformat(): {"stock_price": 10.0, "ttm_eps": 0.5, "pe_ratio": 20.0},
+                            (recent - timedelta(days=1)).isoformat(): {"stock_price": None, "ttm_eps": None, "pe_ratio": 99.0},
+                        },
                         cashflow={"2025-12-31": {"Free Cash Flow": 100}},
                         income_stmt={"2025-12-31": {"Total Revenue": 500}},
                         **{key: {} for key in ("balance_sheet", "earnings", "recommendations",
-                                              "analyst_price_targets", "splits", "pes")},
+                                              "analyst_price_targets", "splits")},
                         news=[], updated_at=datetime(2026, 10, 12),
                     ))
                     session.add(HoldingDaily(instrument_id=id_, date=date.today(), quantity=1,
@@ -69,6 +75,7 @@ def test_shared_valuation_reaches_detail_holdings_and_features(monkeypatch):
                     assert holding["ps_ratio"] == detail["fundamentals"]["priceToSalesTtm"]
                     assert holding["net_debt_to_ebitda"] == detail["fundamentals"]["netDebtToEbitda"]
                     assert detail["fundamentals"]["pegRatio"] == holding["peg_ratio"] == pytest.approx(1)
+                    assert detail["pe_history"] == {recent.isoformat(): 20.0}
                     chart = await chart_view.get_chart_fundamentals(symbol, session=session)
                     assert chart["data"][symbol]["peg"] == pytest.approx(1)
                     assert detail["fundamentals"]["priceToBook"] is None
