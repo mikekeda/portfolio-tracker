@@ -1,5 +1,6 @@
 """ROIC helper utilities."""
 
+from itertools import dropwhile
 from typing import Any, Iterator, Optional
 
 DEFAULT_TAX_RATE = 0.25
@@ -55,6 +56,14 @@ def _paired_periods(
         is_date = next((d for d in is_dates if d <= bs_date), None)
         if is_date is not None:
             yield balance_sheet[bs_date], income_stmt[is_date]
+
+
+def _annual_pairs(
+    balance_sheet: dict[str, Any], income_stmt: dict[str, Any]
+) -> Iterator[tuple[dict[str, Any], dict[str, Any]]]:
+    """Statement pairs from the newest year whose balance sheet is filled in."""
+    # Yahoo can list a new year weeks before its figures.
+    return dropwhile(lambda pair: _invested_capital(pair[0]) is None, _paired_periods(balance_sheet, income_stmt))
 
 
 def _nopat(is_stmt: dict[str, Any]) -> Optional[float]:
@@ -127,7 +136,7 @@ def get_roic_history(
 
     history: list[float] = []
     try:
-        for bs, is_stmt in _paired_periods(balance_sheet, income_stmt):
+        for bs, is_stmt in _annual_pairs(balance_sheet, income_stmt):
             if len(history) == periods:
                 break
             roic = _roic_for_period(bs, is_stmt)
@@ -153,10 +162,10 @@ def get_roic(
     """
     if balance_sheet and income_stmt:
         try:
-            for bs, is_stmt in _paired_periods(balance_sheet, income_stmt):
+            for bs, is_stmt in _annual_pairs(balance_sheet, income_stmt):
                 capital = _invested_capital(bs)
                 # Without positive capital the ratio is undefined, and the proxy would invent one.
-                if capital is not None and (capital <= 0 or _nopat(is_stmt) is not None):
+                if capital <= 0 or _nopat(is_stmt) is not None:
                     return _roic_for_period(bs, is_stmt)
                 break
         except (TypeError, ValueError, KeyError, ZeroDivisionError):

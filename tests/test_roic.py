@@ -112,6 +112,18 @@ def test_two_good_years_are_not_a_three_year_record():
     assert get_roic_history(sheets, None) == get_roic_history({}, {}) == []
 
 
+def test_a_new_year_without_a_balance_sheet_yet_leaves_roic_at_the_last_full_year():
+    sheets = dict.fromkeys(YEARS, CAPITAL_1000) | {"2026-12-31": {"Ordinary Shares Number": 78}}
+    profits = dict.fromkeys(YEARS, PROFIT_200_TAXED_20) | {"2026-12-31": {"Total Revenue": 443}}
+    assert get_roic(SUMMARY, sheets, profits) == pytest.approx(16)
+    assert get_roic_history(sheets, profits) == pytest.approx([16, 16, 16])
+
+
+def test_a_gap_between_years_still_breaks_the_three_year_record():
+    sheets = dict.fromkeys((*YEARS, "2022-12-31"), CAPITAL_1000) | {YEARS[1]: {"Current Liabilities": 200}}
+    assert get_roic_history(sheets, dict.fromkeys(sheets, PROFIT_200_TAXED_20)) == []
+
+
 @pytest.mark.xfail(
     strict=True, raises=AssertionError, reason="a year without an income statement borrows the year before"
 )
