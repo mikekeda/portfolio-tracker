@@ -1026,6 +1026,7 @@ const Stock = () => {
     earnings_conviction: assessmentReport?.metrics.investment_assessment.conviction ?? null,
     earnings_announcement_date: assessmentReport?.announcement_date ?? null,
     earnings_report_date: assessmentReport?.date ?? null,
+    earnings_newer_quarter: data.earnings_newer_quarter ?? null,
     recommendation_mean: f.recommendationMean,
     form13f_score: data.form13f_score,
     // Funds: the screener pair and 13F above are aggregated from constituents,
@@ -2377,13 +2378,11 @@ const Stock = () => {
             },
           ].filter(Boolean);
 
-          const periodFmt = new Date(report.date + 'T00:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
-          const announcedFmt = report.announcement_date
-            ? new Date(report.announcement_date + 'T00:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
-            : null;
-          const pendingFmt = pendingEarningsDate
-            ? new Date(pendingEarningsDate + 'T00:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
-            : null;
+          const shortDate = (day) =>
+            new Date(day + 'T00:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+          const periodFmt = shortDate(report.date);
+          const announcedFmt = report.announcement_date ? shortDate(report.announcement_date) : null;
+          const pendingFmt = pendingEarningsDate ? shortDate(pendingEarningsDate) : null;
 
           return (
             <div className="panel" id="sec-reports">
@@ -2446,9 +2445,10 @@ const Stock = () => {
                 </div>
               )}
 
-              {pendingEarningsDate && (
+              {!inactive && (pendingEarningsDate || data.earnings_newer_quarter) && (
                 <p className="earnings-pending-note">
-                  Reported {pendingFmt} — summary pending, waiting on the filing.
+                  ⚠ {pendingEarningsDate ? `Reported ${pendingFmt}` : `Results to ${shortDate(data.earnings_newer_quarter)} are out`}, but
+                  not read yet. Everything below is based on older results.
                 </p>
               )}
 

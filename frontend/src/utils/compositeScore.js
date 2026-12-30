@@ -191,7 +191,8 @@ export function compositeTooltip(score, h) {
   // branch — surface the age there or the tooltip implies undecayed full weight.
   const signalLine = hasSignal
     ? `Signal: ${h.earnings_signal}${h.earnings_conviction ? ` (${h.earnings_conviction})` : ''}` +
-      `${signalAge.freshness < 1 ? ` — ${signalAge.ageLabel}` : ''}  (eff. ${eff(25)}%)`
+      `${signalAge.freshness < 1 ? ` — ${signalAge.ageLabel}` : ''}` +
+      `${h.earnings_newer_quarter ? ` — ⚠ results to ${h.earnings_newer_quarter} not read yet` : ''}  (eff. ${eff(25)}%)`
     : h.earnings_signal
       ? `Signal: ${h.earnings_signal} — ${signalAge.ageLabel}`
       : 'Signal: no earnings report analysed yet';

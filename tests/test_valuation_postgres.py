@@ -11,7 +11,7 @@ from backend.utils.dcf import _compute_dcf_full
 from backend.views import chart as chart_view
 from backend.views import instrument as detail_view
 from backend.views import portfolio as holdings_view
-from models import FeaturesDaily, HoldingDaily, Instrument, InstrumentYahoo
+from models import EarningsReport, FeaturesDaily, HoldingDaily, Instrument, InstrumentYahoo
 from postgres_helpers import postgres_database
 from scripts.update_features import _row_from_holding
 
@@ -44,7 +44,7 @@ def test_shared_valuation_reaches_detail_holdings_and_features(monkeypatch):
                               "marketCap": 1000, "currentPrice": 10, "sharesOutstanding": 100,
                               "totalDebt": 200, "totalCash": 50, "ebitda": 100, "totalRevenue": 500,
                               "enterpriseValue": 999999, "enterpriseToEbitda": 999, "priceToBook": 999,
-                              "trailingPE": 3, "pegRatio": 999},
+                              "trailingPE": 3, "pegRatio": 999, "mostRecentQuarter": 1790726400},
                         # The price of 10 is 20 times last year's EPS, and 20% yearly growth makes that a PEG of 1
                         estimates={"earnings_estimate": {
                             "0y": {"yearAgoEps": 0.5, "avg": 0.6, "currency": "USD"},
@@ -60,6 +60,10 @@ def test_shared_valuation_reaches_detail_holdings_and_features(monkeypatch):
                                               "analyst_price_targets", "splits")},
                         news=[], updated_at=datetime(2026, 10, 12),
                     ))
+                    for day in [date(2026, 3, 31)] + [date(2026, 9, 30)] * (symbol == "PBR"):
+                        session.add(EarningsReport(instrument_id=id_, date=day, summary="", created_at=datetime(2026, 5, 7),
+                                                   updated_at=datetime(2026, 5, 7),
+                                                   metrics={"investment_assessment": {"recommendation": "buy"}}))
                     session.add(HoldingDaily(instrument_id=id_, date=date.today(), quantity=1,
                                              avg_price=10, current_price=10, ppl=0, fx_ppl=0,
                                              updated_at=datetime(2026, 10, 12)))
@@ -78,6 +82,9 @@ def test_shared_valuation_reaches_detail_holdings_and_features(monkeypatch):
                     assert detail["pe_history"] == {recent.isoformat(): 20.0}
                     chart = await chart_view.get_chart_fundamentals(symbol, session=session)
                     assert chart["data"][symbol]["peg"] == pytest.approx(1)
+                    # ASML is scored on March while September's results are out; PBR's have been read.
+                    unread = date(2026, 9, 30) if symbol == "ASML" else None
+                    assert detail["earnings_newer_quarter"] == holding["earnings_newer_quarter"] == unread
                     assert detail["fundamentals"]["priceToBook"] is None
                     assert detail["fundamentals"]["enterpriseValue"] != 999999
                     if symbol == "PBR":

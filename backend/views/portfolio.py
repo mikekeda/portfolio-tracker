@@ -32,6 +32,7 @@ from backend.utils.statement_trends import (
     eps_next_quarter_growth,
     eps_revision_ratio,
     gross_margin_trend,
+    newer_quarter,
     operating_margin_trend,
     revenue_growth_yoy_avg,
     trend,
@@ -199,6 +200,7 @@ async def _get_earnings_signals(session: AsyncSession, items: list) -> dict[int,
         info = (yh.info or {}) if yh else {}
         inst_ctx[inst.id] = {
             "symbol": inst.yahoo_symbol,
+            "info": info,
             "current_price": info.get("currentPrice") or info.get("regularMarketPrice"),
             "yahoo_earnings": (yh.earnings or {}) if yh else {},
         }
@@ -271,6 +273,7 @@ async def _get_earnings_signals(session: AsyncSession, items: list) -> dict[int,
             "earnings_announcement_date": ann_date.isoformat() if ann_date else None,
             # Fallback for age-decay when no announcement date could be matched.
             "earnings_report_date": report_date.isoformat(),
+            "earnings_newer_quarter": newer_quarter(ctx["info"], report_date),
         }
 
     return result
@@ -589,6 +592,7 @@ async def build_portfolio(session: AsyncSession, show_all: bool = False) -> dict
                         "since_earnings_pct": None,
                         "earnings_announcement_date": None,
                         "earnings_report_date": None,
+                        "earnings_newer_quarter": None,
                     }
                 ),
                 **(

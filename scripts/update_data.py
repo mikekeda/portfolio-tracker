@@ -27,6 +27,7 @@ from sqlalchemy.orm import Session, selectinload, sessionmaker
 from sqlalchemy.sql import func
 
 from backend.utils.fx import FX_SCAN_WINDOW_DAYS
+from backend.utils.statement_trends import most_recent_quarter
 
 from config import (
     BATCH_SIZE_YF,
@@ -1005,17 +1006,6 @@ def _quarterly_due(stored_quarter: Optional[date], latest_quarter: Optional[date
     if latest_quarter is not None:
         return (latest_quarter - stored_quarter).days > QUARTER_MATCH_TOLERANCE_DAYS
     return (datetime.now(TIMEZONE).date() - stored_quarter).days > QUARTER_STALE_DAYS
-
-
-def most_recent_quarter(info: dict[str, Any]) -> Optional[date]:
-    """Yahoo's mostRecentQuarter as a date. It is a Unix timestamp, not an ISO string."""
-    raw = info.get("mostRecentQuarter")
-    if raw is None:
-        return None
-    try:
-        return datetime.fromtimestamp(int(raw), tz=timezone.utc).date()
-    except (TypeError, ValueError, OSError):
-        return None
 
 
 def fetch_profile_for_ticker(

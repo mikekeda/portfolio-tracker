@@ -11,6 +11,7 @@ true ROIC, silently and without error.
 """
 
 import sys
+from datetime import date
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -20,6 +21,7 @@ from backend.utils.statement_trends import (
     eps_next_quarter_growth,
     eps_revision_ratio,
     gross_margin_trend,
+    newer_quarter,
     operating_margin_trend,
     revenue_growth_yoy_avg,
     trend,
@@ -27,6 +29,18 @@ from backend.utils.statement_trends import (
 
 QUARTERS = ["2026-06-30", "2026-03-31", "2025-12-31", "2025-09-30",
             "2025-06-30", "2025-03-31", "2024-12-31", "2024-09-30"]
+
+
+SEPTEMBER = {"mostRecentQuarter": 1790726400}  # 30 September 2026, 00:00 UTC
+
+
+def test_results_newer_than_the_report_are_spotted():
+    # RHM.DE: scored on a March press release while September's figures are out.
+    assert newer_quarter(SEPTEMBER, date(2026, 3, 31)) == date(2026, 9, 30)
+    # A US filing is dated at the quarter's end, a UK announcement weeks after it.
+    assert newer_quarter(SEPTEMBER, date(2026, 9, 30)) is None
+    assert newer_quarter(SEPTEMBER, date(2026, 10, 30)) is None
+    assert newer_quarter({}, date(2026, 3, 31)) is None
 
 
 def income(revenue, gross, operating, pretax=None, tax=None):

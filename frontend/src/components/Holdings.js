@@ -1296,7 +1296,7 @@ const Holdings = () => {
         header: 'Signal',
         cell: (info) => {
           const signal = info.getValue();
-          const conviction = info.row.original.earnings_conviction;
+          const { earnings_conviction: conviction, earnings_newer_quarter: newerQuarter } = info.row.original;
           // Same date the Score column decays from, so badge and score agree.
           const annDate = effectiveSignalDate(info.row.original);
           if (!signal) return <span className="earnings-signal-cell" />;
@@ -1310,10 +1310,11 @@ const Holdings = () => {
             label,
             conviction ? `${conviction} conviction` : null,
             annDate ? `Report: ${annDate}${ageLabel ? ` (${ageLabel})` : ''}` : null,
+            newerQuarter ? `⚠ Results to ${newerQuarter} are out, but not read yet` : null,
           ].filter(Boolean).join(' · ');
           return (
             <span className={`earnings-signal-badge es-${signal}`} title={tip} style={opacity < 1 ? { opacity } : undefined}>
-              {label}
+              {label}{newerQuarter && ' ⚠'}
             </span>
           );
         },

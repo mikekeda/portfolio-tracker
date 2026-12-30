@@ -7,6 +7,7 @@ the only place a direction is measured.
 Pure stdlib — keep it importable without the venv so `tests/` can cover it.
 """
 
+from datetime import date, datetime, timezone
 from typing import Any, Optional
 
 QUARTERS_PER_YEAR = 4
@@ -16,6 +17,23 @@ TREND_QUARTERS = 4
 # Below two YoY pairs the average is just one comparison, which `revenue_growth`
 # already carries.
 MIN_YOY_PAIRS = 2
+
+
+def most_recent_quarter(info: dict[str, Any]) -> Optional[date]:
+    """Yahoo's mostRecentQuarter as a date. It is a Unix timestamp, not an ISO string."""
+    raw = info.get("mostRecentQuarter")
+    if raw is None:
+        return None
+    try:
+        return datetime.fromtimestamp(int(raw), tz=timezone.utc).date()
+    except (TypeError, ValueError, OSError):
+        return None
+
+
+def newer_quarter(info: dict[str, Any], report_date: date) -> Optional[date]:
+    """End of the newest quarter Yahoo has results for, if it is later than `report_date`."""
+    quarter = most_recent_quarter(info)
+    return quarter if quarter and quarter > report_date else None
 
 
 def sorted_periods(statement: Optional[dict[str, Any]]) -> list[str]:

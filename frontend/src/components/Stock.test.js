@@ -105,3 +105,18 @@ test.each([10, -10])('nonzero FCF yield %s retains a finite signed multiple', as
   expect(parseFloat(value.textContent)).toBe(100 / yieldValue);
   expect(value).toHaveClass(yieldValue < 0 ? 'negative' : 'positive');
 });
+
+test('a signal based on older results says so, also when Yahoo has no announcement date', async () => {
+  const data = payload(true);
+  data.earnings_newer_quarter = '2026-09-30';
+  portfolioAPI.getInstrument.mockResolvedValue(data);
+  render(<Stock />);
+  expect(await screen.findByText(/Results to Sep 30, 2026 are out, but not read yet/)).toBeInTheDocument();
+});
+
+test.each([[true, null], [false, '2026-09-30']])('no such note when active is %s and unread is %s', async (active, unread) => {
+  portfolioAPI.getInstrument.mockResolvedValue({ ...payload(active), earnings_newer_quarter: unread });
+  render(<Stock />);
+  expect(await screen.findByText('Historical filing retained')).toBeInTheDocument();
+  expect(screen.queryByText(/not read yet/)).not.toBeInTheDocument();
+});

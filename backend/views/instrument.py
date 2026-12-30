@@ -15,6 +15,7 @@ from backend.utils.fcf import trailing_fcf
 from backend.utils.form13f import _get_form13f_for_instruments, estimated_holder_flow
 from backend.utils.pe_history import basis_matches, harmonic_mean_pe, pe_series, trailing_points
 from backend.utils.piotroski import get_piotroski_f_score
+from backend.utils.statement_trends import newer_quarter
 from backend.utils.valuation import peg_ratio, valuation_metrics
 from backend.utils.roic import get_roic
 from backend.views._etf_overlay import apply_derived_to_instrument, fund_derived_metrics
@@ -602,6 +603,9 @@ async def get_instrument(
         "recommendations": (yh.recommendations or {}) if yh else {},
         "news": yh.news if yh else [],
         "earnings_reports": await _build_earnings_reports(instrument, yh, session),
+        "earnings_newer_quarter": newer_quarter(
+            yd, max((r.date for r in instrument.earnings_reports), default=date.max)
+        ),
         "etf_holdings": await _build_etf_holdings(instrument, session),
         "form13f_holdings": form13f_holdings,
         "form13f_as_of": form13f_as_of,

@@ -302,3 +302,10 @@ describe('known values', () => {
     expect(computeComposite(NVDA)).toBe(9.6);
   });
 });
+
+test('the tooltip says when the signal is based on older results, and the score itself does not change', () => {
+  const outdated = { ...NVDA, earnings_newer_quarter: '2026-09-30' };
+  expect(compositeTooltip(8, outdated)).toContain('Signal: buy (high) — ⚠ results to 2026-09-30 not read yet');
+  expect(compositeTooltip(8, NVDA)).not.toContain('not read yet');
+  expect(computeComposite(outdated)).toBe(computeComposite(NVDA));
+});
