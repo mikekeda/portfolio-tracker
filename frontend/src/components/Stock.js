@@ -1,6 +1,7 @@
 import React, {useEffect, useMemo, useRef, useState} from 'react';
 import { markdownToHtml, formatGuidance, selectGuidance } from '../utils/reportFormatting';
 import { holderFlow } from '../utils/form13f';
+import { describeFScore } from '../utils/fScore';
 import PropTypes from 'prop-types';
 import {Link, useNavigate, useParams} from 'react-router-dom';
 import {portfolioAPI} from '../services/api';
@@ -1139,15 +1140,11 @@ const Stock = () => {
     },
     ...(() => {
       if (data.f_score == null) return [];
-      const details = data.f_score_details || {};
-      const breakdown = Object.entries(details)
-        .map(([label, passed]) => `${passed ? '✓' : '✗'} ${label}`)
-        .join('\n');
-      const tooltip = `Piotroski F-Score: ${data.f_score}/9${breakdown ? `\n\n${breakdown}` : ''}`;
+      const { text, tooltip, grade } = describeFScore(data);
       return [{
         label: 'F-Score',
-        value: `${data.f_score}/9`,
-        className: data.f_score >= 8 ? 'positive' : data.f_score <= 3 ? 'negative' : '',
+        value: text,
+        className: grade >= 8 ? 'positive' : grade < 4 ? 'negative' : '',
         tooltip,
       }];
     })(),

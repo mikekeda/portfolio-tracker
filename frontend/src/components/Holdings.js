@@ -3,6 +3,7 @@ import PropTypes from 'prop-types';
 import { Link } from 'react-router-dom';
 import { portfolioAPI } from '../services/api';
 import { holderFlow } from '../utils/form13f';
+import { describeFScore } from '../utils/fScore';
 import {
   useReactTable,
   getCoreRowModel,
@@ -871,27 +872,19 @@ const Holdings = () => {
           const value = info.getValue();
           if (value === null || value === undefined) return <span className="screener-score"></span>;
 
+          const { text, tooltip, grade } = describeFScore(info.row.original);
           // Mirror the screener-score tiers so quality columns share a visual language.
           let className = '';
-          if (value >= 8) className = 'excellent';
-          else if (value >= 6) className = 'good';
-          else if (value >= 4) className = 'average';
-          else if (value >= 2) className = 'poor';
+          if (grade >= 8) className = 'excellent';
+          else if (grade >= 6) className = 'good';
+          else if (grade >= 4) className = 'average';
+          else if (grade >= 2) className = 'poor';
           else className = 'very-poor';
 
-          // Stocks score a whole number of the nine checks; a fund's is the
-          // weighted mean of its constituents' and needs rounding.
-          const shown = Number.isInteger(value) ? value : value.toFixed(1);
-          const details = info.row.original.f_score_details;
-          const tip = details
-            ? `Piotroski F-Score: ${shown}/9\n\n${Object.entries(details)
-                .map(([label, passed]) => `${passed ? '✓' : '✗'} ${label}`)
-                .join('\n')}`
-            : `Piotroski F-Score: ${shown}/9`;
-
           return (
-            <span className={`screener-score ${className}`} title={tip}>
-              {shown}
+            <span className={`screener-score ${className}`} title={tooltip}>
+              {/* The header says 0–9, so only a smaller total is spelled out. */}
+              {text.replace('/9', '')}
             </span>
           );
         },

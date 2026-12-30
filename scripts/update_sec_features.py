@@ -131,7 +131,8 @@ def _f_score_split_safe(
             row["Share Issued"] = adj
 
     result = get_piotroski_f_score(cashflow or None, balance_sheet, income_stmt)
-    return int(result["score"]) if result and result["available"] else None
+    # Net income filed under another tag is not read: no score, rather than one from years ago.
+    return result["score"] if result and result["years"][0] == max(income_stmt) else None
 
 
 def _should_fetch(session: Session, instrument_id: int, cik: str, force: bool) -> bool:

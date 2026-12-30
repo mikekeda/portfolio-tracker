@@ -6,15 +6,17 @@ annual statements. No DB or network I/O — callers pass the JSONB blobs from
 
 Statement payloads are shaped ``{iso_date_str: {row_label: value}}`` (i.e. the
 output of ``DataFrame.to_dict()`` where columns are fiscal-year-end dates and
-rows are line items). The two most recent dates are used for the YoY checks.
+rows are line items). The two most recent years with figures in both the income
+statement and the balance sheet are compared.
 """
 
+from datetime import date
 from typing import Any, Optional, TypedDict
 
 from backend.utils.fcf import operating_cashflow
 
 # Human-readable check labels — these strings end up in the Holdings tooltip
-# (as `✓ {label}` / `✗ {label}`) and the Stock page breakdown, so keep them
+# (as `✓`, `✗` or `n/a {label}`) and the Stock page breakdown, so keep them
 # short and self-explanatory.
 CHECK_LABELS: dict[str, str] = {
     # Profitability (4)
@@ -32,10 +34,14 @@ CHECK_LABELS: dict[str, str] = {
 }
 
 
+# A 53-week year is 371 days; a longer gap means a year is missing in between.
+MAX_YEAR_DAYS = 400
+
+
 class FScoreResult(TypedDict):
     score: int
-    details: dict[str, bool]
-    available: int
+    details: dict[str, Optional[bool]]
+    years: list[str]
 
 
 def _safe_number(x: Any) -> Optional[float]:
@@ -55,12 +61,15 @@ def _row(statement: Optional[dict[str, Any]], date_key: str) -> dict[str, Any]:
     return val if isinstance(val, dict) else {}
 
 
-def _latest_two_keys(statement: Optional[dict[str, Any]]) -> tuple[Optional[str], Optional[str]]:
-    """Return (current_year_key, prior_year_key) — sorted ISO date strings sort chronologically."""
-    if not isinstance(statement, dict) or not statement:
-        return None, None
-    keys = sorted(statement.keys())
-    return keys[-1], keys[-2] if len(keys) > 1 else None
+def _full_years(balance_sheet: Optional[dict[str, Any]], income_stmt: Optional[dict[str, Any]]) -> list[str]:
+    """Fiscal years with net income and total assets, newest first."""
+    # Yahoo lists a new year weeks before its figures, with little more than revenue and EPS.
+    return [
+        year
+        for year in sorted(income_stmt or {}, reverse=True)
+        if _safe_number(_row(income_stmt, year).get("Net Income")) is not None
+        and _safe_number(_row(balance_sheet, year).get("Total Assets")) is not None
+    ]
 
 
 def _ratio(num: Optional[float], den: Optional[float]) -> Optional[float]:
@@ -76,27 +85,20 @@ def get_piotroski_f_score(
 ) -> Optional[FScoreResult]:
     """Compute the 9-component Piotroski F-Score.
 
-    Returns None when there isn't enough data to score at all (e.g. ETFs with
-    no financial statements, or only a single fiscal year cached). Otherwise
-    returns the integer score (0-9), a per-check breakdown, and `available`
-    — the count of checks for which complete data was found. Checks that
-    couldn't be computed count as failures in `score` (so a stock with sparse
-    data won't artificially top the leaderboard); `available` lets callers
-    flag a low-confidence reading.
+    Returns None without two full fiscal years in a row (e.g. ETFs). Otherwise
+    returns the number of checks passed, a per-check breakdown (None where the
+    data is missing) and the two `years` compared, newest first.
     """
-    cur, prev = _latest_two_keys(income_stmt)
-    bs_cur, bs_prev = _latest_two_keys(balance_sheet)
-    cf_cur, _ = _latest_two_keys(cashflow)
-
-    # Need at least two fiscal years of income + balance sheet for any YoY check.
-    if cur is None or prev is None or bs_cur is None or bs_prev is None:
+    years = _full_years(balance_sheet, income_stmt)[:2]
+    if len(years) < 2 or (date.fromisoformat(years[0]) - date.fromisoformat(years[1])).days > MAX_YEAR_DAYS:
         return None
 
+    cur, prev = years
     inc_cur = _row(income_stmt, cur)
     inc_prev = _row(income_stmt, prev)
-    bs_cur_row = _row(balance_sheet, bs_cur)
-    bs_prev_row = _row(balance_sheet, bs_prev)
-    cf_cur_row = _row(cashflow, cf_cur) if cf_cur else {}
+    bs_cur_row = _row(balance_sheet, cur)
+    bs_prev_row = _row(balance_sheet, prev)
+    cf_cur_row = _row(cashflow, cur)
 
     net_income_cur = _safe_number(inc_cur.get("Net Income"))
     net_income_prev = _safe_number(inc_prev.get("Net Income"))
@@ -118,20 +120,13 @@ def get_piotroski_f_score(
 
     ocf_cur = operating_cashflow(cf_cur_row)
 
-    details: dict[str, bool] = {}
-    available = 0
+    details: dict[str, Optional[bool]] = {}
 
     def _record(check_id: str, passed: Optional[bool]) -> None:
-        """Treat insufficient data as a failed check, but exclude it from `available`."""
-        nonlocal available
-        if passed is None:
-            details[CHECK_LABELS[check_id]] = False
-        else:
-            details[CHECK_LABELS[check_id]] = passed
-            available += 1
+        details[CHECK_LABELS[check_id]] = passed
 
     # --- Profitability ---
-    _record("net_income_positive", (net_income_cur > 0) if net_income_cur is not None else None)
+    _record("net_income_positive", net_income_cur > 0)
     _record("ocf_positive", (ocf_cur > 0) if ocf_cur is not None else None)
 
     roa_cur = _ratio(net_income_cur, total_assets_cur)
@@ -141,10 +136,7 @@ def get_piotroski_f_score(
         (roa_cur > roa_prev) if (roa_cur is not None and roa_prev is not None) else None,
     )
 
-    _record(
-        "ocf_gt_net_income",
-        (ocf_cur > net_income_cur) if (ocf_cur is not None and net_income_cur is not None) else None,
-    )
+    _record("ocf_gt_net_income", (ocf_cur > net_income_cur) if ocf_cur is not None else None)
 
     # --- Leverage / Liquidity / Source of Funds ---
     # Original Piotroski uses the LTD/Total Assets *ratio*, not absolute LTD —
@@ -185,13 +177,8 @@ def get_piotroski_f_score(
         (at_cur > at_prev) if (at_cur is not None and at_prev is not None) else None,
     )
 
-    # If literally none of the nine checks had usable data, the cached
-    # statements are too sparse to score honestly.
-    if available == 0:
-        return None
-
     return {
         "score": sum(1 for v in details.values() if v),
         "details": details,
-        "available": available,
+        "years": years,
     }

@@ -55,9 +55,10 @@ def test_shared_valuation_reaches_detail_holdings_and_features(monkeypatch):
                             (recent - timedelta(days=1)).isoformat(): {"stock_price": None, "ttm_eps": None, "pe_ratio": 99.0},
                         },
                         cashflow={"2025-12-31": {"Free Cash Flow": 100}},
-                        income_stmt={"2025-12-31": {"Total Revenue": 500}},
-                        **{key: {} for key in ("balance_sheet", "earnings", "recommendations",
-                                              "analyst_price_targets", "splits")},
+                        income_stmt={"2025-12-31": {"Total Revenue": 500, "Net Income": 50},
+                                     "2024-12-31": {"Net Income": 40}},
+                        balance_sheet=dict.fromkeys(("2025-12-31", "2024-12-31"), {"Total Assets": 1000}),
+                        **{key: {} for key in ("earnings", "recommendations", "analyst_price_targets", "splits")},
                         news=[], updated_at=datetime(2026, 10, 12),
                     ))
                     for day in [date(2026, 3, 31)] + [date(2026, 9, 30)] * (symbol == "PBR"):
@@ -85,6 +86,10 @@ def test_shared_valuation_reaches_detail_holdings_and_features(monkeypatch):
                     # ASML is scored on March while September's results are out; PBR's have been read.
                     unread = date(2026, 9, 30) if symbol == "ASML" else None
                     assert detail["earnings_newer_quarter"] == holding["earnings_newer_quarter"] == unread
+                    for row in (detail, holding):
+                        # A profit, and a better return on the same assets; the other checks lack data.
+                        assert row["f_score"] == 2 and set(row["f_score_details"].values()) == {True, None}
+                        assert row["f_score_years"] == ["2025-12-31", "2024-12-31"]
                     assert detail["fundamentals"]["priceToBook"] is None
                     assert detail["fundamentals"]["enterpriseValue"] != 999999
                     if symbol == "PBR":

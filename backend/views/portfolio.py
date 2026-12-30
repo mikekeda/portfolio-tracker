@@ -541,6 +541,7 @@ async def build_portfolio(session: AsyncSession, show_all: bool = False) -> dict
                 "eps_next_q_growth": eps_next_quarter_growth(yh.estimates) if yh else None,
                 "f_score": f_score_result["score"] if f_score_result else None,
                 "f_score_details": f_score_result["details"] if f_score_result else None,
+                "f_score_years": f_score_result["years"] if f_score_result else None,
                 "free_cashflow_yield": valuation["fcfYield"],
                 # Both terms are in the reporting currency and span the same periods.
                 "fcf_margin": fcf.fcf / fcf.revenue * 100 if fcf else None,

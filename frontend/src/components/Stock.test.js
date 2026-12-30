@@ -120,3 +120,13 @@ test.each([[true, null], [false, '2026-09-30']])('no such note when active is %s
   expect(await screen.findByText('Historical filing retained')).toBeInTheDocument();
   expect(screen.queryByText(/not read yet/)).not.toBeInTheDocument();
 });
+
+test('the F-Score tile leaves out checks without data', async () => {
+  const data = payload(true);
+  data.f_score = 2;
+  data.f_score_details = { 'Net income > 0': true, 'No net share issuance': true, 'ROA increasing YoY': null };
+  data.f_score_years = ['2025-12-31', '2024-12-31'];
+  portfolioAPI.getInstrument.mockResolvedValue(data);
+  render(<Stock />);
+  expect(await screen.findByText('2/2')).toHaveClass('positive');
+});

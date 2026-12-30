@@ -50,7 +50,7 @@ def _apply_inactive_status(detail: dict) -> None:
     detail["passed_screeners"] = []
     for key in (
         "screener_score", "screener_score_max", "form13f_score", "thesis_rule_eval",
-        "thesis_sell_streak", "agent_suggestion", "position_review", "f_score", "f_score_details",
+        "thesis_sell_streak", "agent_suggestion", "position_review", "f_score", "f_score_details", "f_score_years",
         "dcf_price", "dcf_diff", "dcf_low", "dcf_high", "dcf_implied_growth",
         "dcf_implied_growth_status", "dcf_unavailable_reason", "roic_yahoo_marker",
     ):
@@ -636,6 +636,7 @@ async def get_instrument(
         "position_review": position_review,
         "f_score": f_score_result["score"] if f_score_result else None,
         "f_score_details": f_score_result["details"] if f_score_result else None,
+        "f_score_years": f_score_result["years"] if f_score_result else None,
         "insider_buy_count_90d": insider_row[0] if insider_row else None,
         "insider_sell_count_90d": insider_row[1] if insider_row else None,
         "insider_net_value_90d": insider_row[2] if insider_row else None,
