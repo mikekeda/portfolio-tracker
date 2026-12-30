@@ -12,9 +12,10 @@ and upserts one FeaturesDaily row per instrument. Run nightly from project root:
 
 import asyncio
 import math
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 from sqlalchemy import func, null, select, update
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -32,6 +33,12 @@ MAX_BIND_PARAMS = 32767
 # Both distributing funds held here pay ~1.8x a year, so a full year with no
 # payout identifies an accumulating fund. Shorter, and a recent buy looks like one.
 MIN_DISTRIBUTION_WINDOW_DAYS = 365
+
+# Coverage of a feature moves by up to 5% a day; losing a fifth means its source broke.
+MAX_COVERAGE_LOSS = 0.2
+COVERAGE_BASELINE_DAYS = 7
+# Fewer instruments than this and a handful of gaps looks like a collapse.
+MIN_COVERAGE = 50
 
 DISTRIBUTION_ACTIONS = (
     TransactionAction.DIVIDEND,
@@ -100,6 +107,25 @@ def _row_from_holding(h: dict, instrument_id: int) -> dict:
         # Column is timestamp without time zone; asyncpg rejects aware datetimes
         "updated_at": datetime.now(TIMEZONE).replace(tzinfo=None),
     }
+
+
+async def _report_lost_features(session: AsyncSession, day: date) -> None:
+    """Log an error for every feature that far fewer instruments have on `day` than in the week before.
+
+    A missing input fails its screener rules, so scores drop with nothing else to show for it.
+    """
+    features = [c for c in FeaturesDaily.__table__.columns if c.nullable and not isinstance(c.type, JSONB)]
+    rows = await session.execute(
+        select(FeaturesDaily.date, *(func.count(c).label(c.name) for c in features))
+        .where(FeaturesDaily.date > day - timedelta(days=COVERAGE_BASELINE_DAYS))
+        .group_by(FeaturesDaily.date)
+    )
+    coverage = {row["date"]: row for row in rows.mappings()}
+    current = coverage.pop(day)
+    for feature in (c.name for c in features):
+        before = max((counts[feature] for counts in coverage.values()), default=0)
+        if before >= MIN_COVERAGE and current[feature] < before * (1 - MAX_COVERAGE_LOSS):
+            logger.error("Features: %s fell to %d instruments from %d this week", feature, current[feature], before)
 
 
 def _constituent_metrics(holding: dict) -> dict:
@@ -281,6 +307,7 @@ async def update_features() -> None:
         )
 
         await _update_etf_derived_metrics(session, holdings, id_by_symbol)
+        await _report_lost_features(session, rows[0]["date"])
 
 
 def main() -> None:
