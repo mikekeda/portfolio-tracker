@@ -106,7 +106,8 @@ app.conf.beat_schedule = {
     "fetch_earnings_reports_nightly": {
         "task": "celery_tasks.tasks.fetch_earnings_reports_task",
         "schedule": crontab(minute=0, hour=4),
-        "args": (100,),
+        # In February about 300 can wait for a filing at once; checking one takes a second.
+        "args": (500,),
     },
     # Fetch UK RNS earnings reports from Investegate: Daily at 4:30 AM UTC
     # Staggered 30 min after the SEC run to avoid overlapping LLM API quota and
