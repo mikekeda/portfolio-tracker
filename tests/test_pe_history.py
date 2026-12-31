@@ -4,10 +4,6 @@ Pure stdlib — runnable without the app's dependencies:
 
     python tests/test_pe_history.py
     pytest tests/test_pe_history.py
-
-The load-bearing test is `test_basis_matches_ignores_window_width`: `basis_matches`
-takes a parsed series so callers can compute every P/E statistic from one parse,
-which is only safe while a wider window gives the same verdict as a narrow one.
 """
 
 import sys
@@ -17,7 +13,6 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from backend.utils.pe_history import (
-    MAX_BASIS_DIVERGENCE,
     MIN_PE_SAMPLE,
     avg_pe,
     basis_matches,
@@ -32,10 +27,10 @@ def pes(*pairs):
     return {day: {"stock_price": 100.0, "pe_ratio": pe} for day, pe in pairs}
 
 
-def quarterly(count, pe, start_year=2026, start_month=6):
+def quarterly(count, pe):
     """`count` quarter-ends counting backwards from start, all at the same P/E."""
     out = {}
-    year, month = start_year, start_month
+    year, month = 2026, 6
     for _ in range(count):
         out[date(year, month, 30).isoformat()] = {"stock_price": 100.0, "pe_ratio": pe}
         month -= 3
@@ -84,27 +79,57 @@ def test_avg_pe_matches_harmonic_mean_of_the_series():
     assert avg_pe({}, TODAY) is None
 
 
-def test_basis_matches_accepts_a_comparable_current_pe():
-    data = quarterly(4, 20.0)
-    series = pe_series(data, TODAY, years=5)
-    assert basis_matches(series, TODAY, 20.0 * (1 + MAX_BASIS_DIVERGENCE / 2))
-    assert not basis_matches(series, TODAY, 20.0 * (1 + MAX_BASIS_DIVERGENCE * 2))
+def yahoo(price, trailing_pe):
+    return {"currentPrice": price, "trailingPE": trailing_pe}
+
+
+def test_a_price_fall_is_not_another_kind_of_earnings():
+    # Nvidia: 12 months of earnings were 9.34 a share in October at $210.96, and 9.31 in December at $136.67.
+    october = {"2026-10-25": {"stock_price": 210.96, "pe_ratio": 22.597}}
+    assert basis_matches(october, date(2026, 12, 31), yahoo(136.67, 14.68)) is True
+
+
+def test_a_stock_split_is_not_another_kind_of_earnings():
+    # Ten for one: a tenth of the price and of the earnings, until the history is refreshed.
+    assert basis_matches(quarterly(4, 20.0), TODAY, yahoo(10.0, 20.0)) is True
+
+
+def test_different_earnings_do_not_match():
+    # At the same price, against a P/E of 20 on 5 a share in the history.
+    history = quarterly(4, 20.0)
+    assert basis_matches(history, TODAY, yahoo(100.0, 30.5)) is True  # 3.28 a share: 34.4% below
+    assert basis_matches(history, TODAY, yahoo(100.0, 31.0)) is False  # 3.23 a share: 35.5% below
+    assert basis_matches(history, TODAY, yahoo(100.0, 12.5)) is False  # 8 a share, and a P/E 37.5% below
+
+
+def test_a_moderate_change_of_pe_is_enough_during_a_split():
+    # Two for one, and the price up 30% since: 10 a share became 5.
+    assert basis_matches(quarterly(4, 10.0), TODAY, yahoo(65.0, 13.0)) is True
+
+
+def test_basis_is_judged_by_the_newest_profitable_point_known_today():
+    # Forward estimates, losses and single quarters are not twelve months of earnings to compare with.
+    history = pes(("2026-03-31", 40.0), ("2026-06-30", 20.0), ("2026-07-15", -8.0), ("2026-12-31", 5.0))
+    history["2026-07-31"] = {"stock_price": None, "ttm_eps": None, "pe_ratio": 90.0}
+    assert basis_matches(history, TODAY, yahoo(100.0, 20.0)) is True
+    assert basis_matches(history, TODAY, yahoo(100.0, 40.0)) is False
 
 
 def test_basis_matches_is_false_without_a_recent_scraped_point():
-    # Newest point predates BASIS_LOOKBACK_MONTHS, so there is nothing to compare.
-    series = pe_series(quarterly(4, 20.0, start_year=2024), TODAY, years=5)
-    assert not basis_matches(series, TODAY, 20.0)
+    # Nine months before 2 August 2026 is 2 November 2025.
+    assert basis_matches(pes(("2025-11-02", 20.0)), TODAY, yahoo(100.0, 20.0)) is True
+    assert basis_matches(pes(("2025-11-01", 20.0)), TODAY, yahoo(100.0, 20.0)) is False
 
 
-def test_basis_matches_ignores_window_width():
-    # Callers pass a 5y series to avoid reparsing; it must agree with the 1y
-    # window the helper was originally written against.
-    data = quarterly(20, 20.0)
-    wide = pe_series(data, TODAY, years=5)
-    narrow = pe_series(data, TODAY, years=1)
-    for current_pe in (18.0, 20.0, 26.0, 40.0):
-        assert basis_matches(wide, TODAY, current_pe) == basis_matches(narrow, TODAY, current_pe), current_pe
+def test_basis_is_unknown_without_a_trailing_pe_or_a_price():
+    assert basis_matches(quarterly(4, 20.0), TODAY, yahoo(None, 20.0)) is None
+    assert basis_matches(quarterly(4, 20.0), TODAY, yahoo(100.0, None)) is None
+    assert basis_matches(quarterly(4, 20.0), TODAY, yahoo(100.0, -5.0)) is None
+
+
+def test_yahoo_can_give_the_price_under_its_other_name():
+    info = {"regularMarketPrice": 100.0, "trailingPE": 20.0}
+    assert basis_matches(quarterly(4, 20.0), TODAY, info) is True
 
 
 def test_leap_day_does_not_crash_the_window_shift():

@@ -15,8 +15,9 @@ from config import TIMEZONE
 TODAY = datetime.now(TIMEZONE).date()
 
 
-def trends(recommendations=None, pes=None, trailing_pe=None):
-    yahoo = SimpleNamespace(recommendations=recommendations, pes=pes, info={"trailingPE": trailing_pe})
+def trends(recommendations=None, pes=None, trailing_pe=None, price=100.0):
+    info = {"trailingPE": trailing_pe, "currentPrice": price}
+    yahoo = SimpleNamespace(recommendations=recommendations, pes=pes, info=info)
     return calculate_historical_trends(SimpleNamespace(instrument=SimpleNamespace(yahoo=yahoo)))
 
 
@@ -106,6 +107,12 @@ def test_forward_estimates_and_losses_do_not_count_as_history():
     result = trends(pes=history, trailing_pe=20)
     assert result["avg_pe"] == pytest.approx(20)
     assert result["pe_1y_trend_pct"] == pytest.approx(0)
+
+
+def test_a_stock_that_halved_on_the_same_earnings_is_cheap_against_its_history():
+    result = trends(pes=quarterly(*[20] * 12), trailing_pe=10, price=50.0)
+    assert result["pe_1y_trend_pct"] == pytest.approx(-50)
+    assert result["pe_5y_avg_vs_current_pct"] == pytest.approx(100)  # the average is twice today's
 
 
 def test_no_trend_when_yahoo_and_the_history_measure_different_earnings():

@@ -71,16 +71,24 @@ def avg_pe(pes: dict[str, Any], today: date, years: int = 5) -> Optional[float]:
     return harmonic_mean_pe([pe for _, pe in pe_series(pes, today, years)])
 
 
-def basis_matches(series: list[tuple[date, float]], today: date, current_pe: float) -> bool:
-    """Whether `current_pe` (Yahoo) is on a comparable basis to the scraped series.
+def basis_matches(pes: dict[str, Any], today: date, info: dict[str, Any]) -> Optional[bool]:
+    """Whether the trailing P/E in Yahoo's `info` rests on the same kind of earnings as the history.
 
-    False when the most recent scraped point is missing or disagrees beyond
-    MAX_BASIS_DIVERGENCE, in which case any current-vs-history comparison is noise.
-    Takes a parsed series so callers spanning several statistics parse `pes` once;
-    any window reaching back at least BASIS_LOOKBACK_MONTHS gives the same answer.
+    None without a trailing P/E or a price. False when the history has no point in the last
+    BASIS_LOOKBACK_MONTHS, or both its P/E and its earnings per share differ beyond
+    MAX_BASIS_DIVERGENCE: any current-vs-history comparison is then noise.
     """
-    cutoff = _shift_months(today, BASIS_LOOKBACK_MONTHS)
-    latest = next((pe for period_end, pe in reversed(series) if period_end >= cutoff), None)
-    if latest is None:
+    price = info.get("currentPrice") or info.get("regularMarketPrice")
+    current_pe = info.get("trailingPE")
+    if not price or not current_pe or current_pe <= 0:
+        return None
+
+    first, last = _shift_months(today, BASIS_LOOKBACK_MONTHS).isoformat(), today.isoformat()
+    recent = [day for day, entry in trailing_points(pes).items() if first <= day <= last and entry["pe_ratio"] > 0]
+    if not recent:
         return False
-    return abs(current_pe / latest - 1.0) <= MAX_BASIS_DIVERGENCE
+    latest = pes[max(recent)]
+    # Either will do: a price move shifts only the P/E, a stock split only the earnings per share.
+    pe_change = current_pe / latest["pe_ratio"]
+    eps_change = price / latest["stock_price"] / pe_change
+    return min(abs(pe_change - 1.0), abs(eps_change - 1.0)) <= MAX_BASIS_DIVERGENCE

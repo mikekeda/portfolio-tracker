@@ -44,14 +44,15 @@ def test_shared_valuation_reaches_detail_holdings_and_features(monkeypatch):
                               "marketCap": 1000, "currentPrice": 10, "sharesOutstanding": 100,
                               "totalDebt": 200, "totalCash": 50, "ebitda": 100, "totalRevenue": 500,
                               "enterpriseValue": 999999, "enterpriseToEbitda": 999, "priceToBook": 999,
-                              "trailingPE": 3, "pegRatio": 999, "mostRecentQuarter": 1790726400},
+                              "trailingPE": 3 if symbol == "ASML" else 20,
+                              "pegRatio": 999, "mostRecentQuarter": 1790726400},
                         # The price of 10 is 20 times last year's EPS, and 20% yearly growth makes that a PEG of 1
                         estimates={"earnings_estimate": {
                             "0y": {"yearAgoEps": 0.5, "avg": 0.6, "currency": "USD"},
                             "+1y": {"avg": 0.72, "currency": "USD"},
                         }},
                         pes={
-                            recent.isoformat(): {"stock_price": 10.0, "ttm_eps": 0.5, "pe_ratio": 20.0},
+                            recent.isoformat(): {"stock_price": 20.0, "ttm_eps": 0.5, "pe_ratio": 40.0},
                             (recent - timedelta(days=1)).isoformat(): {"stock_price": None, "ttm_eps": None, "pe_ratio": 99.0},
                         },
                         cashflow={"2025-12-31": {"Free Cash Flow": 100}},
@@ -80,7 +81,9 @@ def test_shared_valuation_reaches_detail_holdings_and_features(monkeypatch):
                     assert holding["ps_ratio"] == detail["fundamentals"]["priceToSalesTtm"]
                     assert holding["net_debt_to_ebitda"] == detail["fundamentals"]["netDebtToEbitda"]
                     assert detail["fundamentals"]["pegRatio"] == holding["peg_ratio"] == pytest.approx(1)
-                    assert detail["pe_history"] == {recent.isoformat(): 20.0}
+                    assert detail["pe_history"] == {recent.isoformat(): 40.0}
+                    # Since then the price halved to 10. PBR still earns 0.5 a share; ASML's P/E of 3 means 3.33.
+                    assert detail["pe_basis_matches"] is holding["pe_basis_matches"] is (symbol == "PBR")
                     chart = await chart_view.get_chart_fundamentals(symbol, session=session)
                     assert chart["data"][symbol]["peg"] == pytest.approx(1)
                     # ASML is scored on March while September's results are out; PBR's have been read.

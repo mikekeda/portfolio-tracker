@@ -110,8 +110,7 @@ def calculate_historical_trends(holding: HoldingDaily) -> dict[str, float | bool
     if not pes:
         return trends
 
-    # Parsing `pes` dominated this function, so the basis check, the 1y trend and
-    # the 5y average all read one series rather than reparsing per statistic.
+    # Parsing `pes` dominated this function, so the 1y trend and the 5y average read one series.
     today = datetime.now(TIMEZONE).date()
     series = pe_series(pes, today, years=5)
     avg_pe_5y = harmonic_mean_pe([pe for _, pe in series])
@@ -119,8 +118,7 @@ def calculate_historical_trends(holding: HoldingDaily) -> dict[str, float | bool
 
     # Yahoo's trailingPE and the scraped series must be on a comparable EPS basis
     # before either can be read as a re-rating.
-    if current_pe and current_pe > 0:
-        trends["pe_basis_matches"] = basis_matches(series, today, current_pe)
+    trends["pe_basis_matches"] = basis_matches(pes, today, holding.instrument.yahoo.info)
     if trends["pe_basis_matches"]:
         one_year_ago = today - relativedelta(years=1)
         # Loss-making years leave gaps, and the last P/E before one says nothing about the past year.

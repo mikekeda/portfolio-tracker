@@ -460,10 +460,7 @@ async def get_instrument(
     today = datetime.now(TIMEZONE).date()
     pe_hist_series = pe_series(yh.pes or {}, today, years=5) if yh else []
     avg_pe_5y = harmonic_mean_pe([pe for _, pe in pe_hist_series])
-    current_pe = fundamentals.get("peRatio")
-    pe_basis_ok = (
-        basis_matches(pe_hist_series, today, current_pe) if current_pe and current_pe > 0 else None
-    )
+    pe_basis_ok = basis_matches(yh.pes or {}, today, yd) if yh else None
 
     # Nightly snapshots (update_features.py) — the live screener needs
     # RSI/technicals for the whole portfolio, too heavy to recompute per stock.
