@@ -140,7 +140,9 @@ def test_quarter_refresh_preserves_failed_module_and_updates_broker_holding(monk
                 quarterly_income_stmt={current: {"Total Revenue": 100, "Operating Income": 7},
                                        previous: {"Total Revenue": 90}},
                 quarterly_balance_sheet={current: {"Total Assets": 200}},
-                quarterly_cashflow={previous: {"Operating Cash Flow": 30, "Capital Expenditure": -9}},
+                # The newest quarter was filled from an SEC filing: Yahoo is still asked for it.
+                quarterly_cashflow={current: {"Operating Cash Flow": 40}, previous: {
+                    "Operating Cash Flow": 30, "Capital Expenditure": -9, "Free Cash Flow": None}},
                 profile_fetched_at=datetime(2026, 9, 1), **{key: {} for key in (
                     "cashflow", "earnings", "recommendations", "analyst_price_targets", "pes",
                     "balance_sheet", "income_stmt",
@@ -163,7 +165,8 @@ def test_quarter_refresh_preserves_failed_module_and_updates_broker_holding(monk
         assert fetch.call_args.args[1] == {"TEST": date(2026, 3, 31)}
         with Session(engine) as session:
             cached = session.get(InstrumentYahoo, 1)
-            assert cached.quarterly_cashflow == {previous: {"Operating Cash Flow": 30, "Capital Expenditure": 0}}
+            assert cached.quarterly_cashflow == {current: {"Operating Cash Flow": 40}, previous: {
+                "Operating Cash Flow": 30, "Capital Expenditure": 0, "Free Cash Flow": None}}
             assert cached.quarterly_balance_sheet == {current: {"Total Assets": 200}}
             assert cached.quarterly_income_stmt == {"2026-09-30": {"Total Revenue": 110},
                                                     current: {"Total Revenue": 101, "Operating Income": 7},

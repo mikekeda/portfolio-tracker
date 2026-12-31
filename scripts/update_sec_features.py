@@ -5,6 +5,9 @@ row exists than the cached blob, or the blob is older than the refresh floor —
 no submissions request per instrument. Use --force-fetch to re-pull all, and
 --rebuild to recompute rows from cached facts after a logic change.
 
+Every run also fills cash flow and revenue that Yahoo lacks for the last four
+quarters (instruments_yahoo) from the cached facts.
+
 Backfill writes month-end PIT snapshots (filed < as_of) for statement Tier B
 columns only — never screener_score. See CLAUDE.md / STRATEGY caveats:
 backfilled-era composite is ~68% Tier A; quality gate is ROIC-only; ~23-name
@@ -29,6 +32,7 @@ from sqlalchemy.orm import Session
 from backend.utils.piotroski import get_piotroski_f_score
 from backend.utils.sec_companyfacts import (
     CompanyFactsUnavailable,
+    amounts_like_yahoo,
     as_restated_roic_payload,
     build_statement_pair,
     compute_sec_feature_snapshot,
@@ -250,6 +254,26 @@ def backfill_instrument(
     return len(rows)
 
 
+def fill_missing_quarters(yahoo: InstrumentYahoo, facts: dict[str, Any]) -> None:
+    """Fill cash flow and revenue that Yahoo lacks for the last four quarters from the company's filings."""
+    # Only quarters Yahoo lists: it dates Costco's 12-week quarters a month later than their end suggests.
+    last_four = sorted(yahoo.quarterly_income_stmt)[-4:]
+    for statement, label, tag_key, sign in (
+        ("quarterly_cashflow", "Operating Cash Flow", "ocf", 1),
+        ("quarterly_cashflow", "Capital Expenditure", "capex", -1),
+        ("quarterly_income_stmt", "Total Revenue", "revenue", 1),
+    ):
+        rows = getattr(yahoo, statement)
+        known = {quarter: sign * row[label] for quarter, row in rows.items() if row.get(label) is not None}
+        filled = {
+            quarter: {**rows.get(quarter, {}), label: sign * amount}
+            for quarter, amount in amounts_like_yahoo(facts, tag_key, known).items()
+            if quarter in last_four and quarter not in known
+        }
+        if filled:
+            setattr(yahoo, statement, {**rows, **filled})
+
+
 def update_sec_features(
     *,
     force_fetch: bool = False,
@@ -301,13 +325,16 @@ def update_sec_features(
                     if not row.roic_as_restated:
                         row.roic_as_restated = as_restated_roic_payload(facts)
 
+                yh = session.get(InstrumentYahoo, instrument_id)
+                if yh and facts:
+                    fill_missing_quarters(yh, facts)
+
                 # Unchanged facts produce identical rows; recomputing all ~57k of
                 # them nightly is pure CPU. --rebuild forces it after a logic change.
                 if not facts or not (refreshed or rebuild):
                     session.commit()
                     continue
 
-                yh = session.get(InstrumentYahoo, instrument_id)
                 splits = (yh.splits if yh else None) or {}
                 n = backfill_instrument(session, instrument_id, symbol, facts, splits, start, end)
                 total_rows += n

@@ -9,8 +9,10 @@ SEC depth must not feed screener_score / roic_consistency until a cutover rebuil
 from __future__ import annotations
 
 import time
+from calendar import monthrange
 from dataclasses import dataclass
 from datetime import date, timedelta
+from math import isclose
 from typing import Any, Iterable, Literal, Optional, Sequence, Union
 
 import requests
@@ -38,6 +40,9 @@ _QUARTER_DAYS = (70, 100)
 # Banks/insurers/REITs never tag OperatingIncomeLoss, so an unbounded search for a
 # computable year reports a decade-old ROIC as current. Give up past this age.
 MAX_PERIOD_AGE_DAYS = 460
+
+# Yahoo quarters a filed line must repeat before its other quarters are trusted.
+MIN_MATCHING_QUARTERS = 2
 
 Vintage = Literal["pit", "as_restated"]
 
@@ -106,6 +111,7 @@ TAG_MAP: dict[str, list[TagChoice]] = {
     ],
     "capex": [
         ("us-gaap", "PaymentsToAcquirePropertyPlantAndEquipment"),
+        ("us-gaap", "PaymentsToAcquireProductiveAssets"),
     ],
     # Market-cap share count (point-in-time). DEI cover-date preferred.
     "shares_outstanding_dei": [
@@ -473,6 +479,35 @@ def _with_derived_q4(
             fp="Q4",
         )
     return out
+
+
+def quarterly_amounts(facts: dict[str, Any], taxonomy: str, concept: str) -> dict[str, float]:
+    """Amount of each quarter as first filed, keyed by month end like Yahoo's quarters."""
+    points = iter_concept_facts(facts, taxonomy, concept)
+    unit = _preferred_unit(points)
+    # First filings only: a restated part cannot be taken from a total that was not restated.
+    filed = select_vintage((p for p in points if p.unit == unit and p.start), "pit")
+
+    amounts: dict[str, float] = {}
+    last_start, last_end, last_value = None, None, 0.0
+    for (start, end), point in sorted(filed.items()):
+        # Cash flow is filed for the year to date: a quarter is what was added since the filing before.
+        since, before = (last_end, last_value) if start == last_start else (start, 0.0)
+        if _QUARTER_DAYS[0] <= (end - since).days <= _QUARTER_DAYS[1]:
+            month = end - timedelta(days=15)  # a 52-week quarter can end a few days into the next month
+            amounts[month.replace(day=monthrange(month.year, month.month)[1]).isoformat()] = point.value - before
+        last_start, last_end, last_value = start, end, point.value
+    return amounts
+
+
+def amounts_like_yahoo(facts: dict[str, Any], tag_key: str, known: dict[str, float]) -> dict[str, float]:
+    """Quarterly amounts of the first filed line that repeats Yahoo's `known` quarters; empty if none does."""
+    for taxonomy, concept, *_ in TAG_MAP[tag_key]:
+        amounts = quarterly_amounts(facts, taxonomy, concept)
+        shared = known.keys() & amounts.keys()
+        if len(shared) >= MIN_MATCHING_QUARTERS and all(isclose(amounts[q], known[q], rel_tol=0.01) for q in shared):
+            return amounts
+    return {}
 
 
 def fy_roic_series(

@@ -480,7 +480,9 @@ def update_holdings() -> list[HoldingDaily]:
             sym = id_to_yahoo_symbol.get(inst_id)
             if not sym:
                 continue
-            stored_quarters[sym] = _oldest_statement_period(income, cashflow, balance)
+            # Quarters filled from SEC filings lack this line: keep asking Yahoo for them.
+            from_yahoo = {quarter: row for quarter, row in cashflow.items() if "Free Cash Flow" in row}
+            stored_quarters[sym] = _oldest_statement_period(income, from_yahoo, balance)
             if est_due:
                 estimates_due.add(sym)
 
