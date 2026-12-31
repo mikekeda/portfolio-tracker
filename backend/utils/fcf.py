@@ -16,6 +16,9 @@ from typing import Any, Iterable, NamedTuple, Optional
 
 QUARTERS_PER_YEAR = 4
 
+# 18 months: a year, plus the six months AIM companies have to publish the next one.
+MAX_ANNUAL_AGE_DAYS = 550
+
 # Yahoo labels the top line differently across statement vintages.
 _REVENUE_LABELS = ("Total Revenue", "Operating Revenue")
 
@@ -75,6 +78,11 @@ def _period_revenue(row: dict[str, Any]) -> Optional[float]:
     return None
 
 
+def is_current_year(year_end: str, as_of: Optional[date] = None) -> bool:
+    """Whether annual figures to `year_end` are recent enough to show as current on `as_of` (default today)."""
+    return ((as_of or date.today()) - date.fromisoformat(year_end)).days <= MAX_ANNUAL_AGE_DAYS
+
+
 def latest_four_quarters(periods: Iterable[str]) -> list[str]:
     """The four newest quarter ends, newest first; empty unless they are four quarters in a row."""
     quarters = sorted(periods, reverse=True)[:QUARTERS_PER_YEAR]
@@ -93,40 +101,20 @@ def latest_four_quarters(periods: Iterable[str]) -> list[str]:
     return quarters
 
 
-def _ttm(
-    quarterly_cashflow: Optional[dict[str, Any]], quarterly_income_stmt: Optional[dict[str, Any]]
-) -> Optional[TrailingFcf]:
-    """Sums over the four most recent quarters present in both statements, when consecutive.
+def _by_period(cashflow: Optional[dict[str, Any]], income_stmt: Optional[dict[str, Any]]) -> dict[str, TrailingFcf]:
+    """Free cash flow and revenue of every period that has both.
 
     Both sides read the identical key set and need no `info` field to be
     consistent with the statements — Yahoo reports VALE and PBR revenue in BRL
-    there while their statements are in USD. A gap in the quarters returns None.
+    there while their statements are in USD.
     """
-    cashflow_rows = _rows(quarterly_cashflow)
-    income_rows = _rows(quarterly_income_stmt)
-
-    quarters = latest_four_quarters(cashflow_rows.keys() & income_rows.keys())
-    if not quarters:
-        return None
-
-    fcf = [_period_fcf(cashflow_rows[quarter]) for quarter in quarters]
-    revenue = [_period_revenue(income_rows[quarter]) for quarter in quarters]
-    if any(value is None for value in (*fcf, *revenue)) or sum(revenue) <= 0:
-        return None
-    return TrailingFcf(sum(fcf), sum(revenue))
-
-
-def _annual(cashflow: Optional[dict[str, Any]], income_stmt: Optional[dict[str, Any]]) -> Optional[TrailingFcf]:
-    """The most recent fiscal year computable from both statements."""
-    cashflow_rows = _rows(cashflow)
-    income_rows = _rows(income_stmt)
-
-    for year in sorted(cashflow_rows.keys() & income_rows.keys(), reverse=True):
-        fcf = _period_fcf(cashflow_rows[year])
-        revenue = _period_revenue(income_rows[year])
-        if fcf is not None and revenue is not None and revenue > 0:
-            return TrailingFcf(fcf, revenue)
-    return None
+    cashflow_rows, income_rows = _rows(cashflow), _rows(income_stmt)
+    periods = {}
+    for period in cashflow_rows.keys() & income_rows.keys():
+        fcf, revenue = _period_fcf(cashflow_rows[period]), _period_revenue(income_rows[period])
+        if fcf is not None and revenue is not None:
+            periods[period] = TrailingFcf(fcf, revenue)
+    return periods
 
 
 def trailing_fcf(
@@ -137,8 +125,19 @@ def trailing_fcf(
 ) -> Optional[TrailingFcf]:
     """Latest free cash flow and matching revenue, trailing-twelve-month where possible.
 
-    Falls back to the most recent fiscal year when four common quarters aren't
+    Falls back to the most recent fiscal year when the last four quarters aren't
     cached (Yahoo omits quarterly statements for ~19% of the universe, mostly
-    non-US listings). None when neither basis is computable.
+    non-US listings). None when that year is out of date or a later quarter is known.
     """
-    return _ttm(quarterly_cashflow, quarterly_income_stmt) or _annual(cashflow, income_stmt)
+    years = {year: row for year, row in _by_period(cashflow, income_stmt).items() if row.revenue > 0}
+    newest_year = max(years, default="")
+
+    quarters = _by_period(quarterly_cashflow, quarterly_income_stmt)
+    last_four = latest_four_quarters(quarters)
+    revenue = sum(quarters[quarter].revenue for quarter in last_four)
+    if revenue > 0 and last_four[0] >= newest_year:
+        return TrailingFcf(sum(quarters[quarter].fcf for quarter in last_four), revenue)
+
+    if newest_year and newest_year >= max(quarters, default="") and is_current_year(newest_year):
+        return years[newest_year]
+    return None

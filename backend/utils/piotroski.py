@@ -13,8 +13,7 @@ statement and the balance sheet are compared.
 from datetime import date
 from typing import Any, Optional, TypedDict
 
-from backend.utils.fcf import operating_cashflow
-from backend.utils.statement_trends import is_current_year
+from backend.utils.fcf import is_current_year, operating_cashflow
 
 # Human-readable check labels — these strings end up in the Holdings tooltip
 # (as `✓`, `✗` or `n/a {label}`) and the Stock page breakdown, so keep them

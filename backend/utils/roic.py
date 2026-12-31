@@ -2,7 +2,7 @@
 
 from typing import Any, Iterator, Optional
 
-from backend.utils.statement_trends import is_current_year
+from backend.utils.fcf import is_current_year
 
 DEFAULT_TAX_RATE = 0.25
 MAX_TAX_RATE = 0.5

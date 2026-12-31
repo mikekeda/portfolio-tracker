@@ -12,6 +12,7 @@ when Yahoo's `info` disagrees with the statements about currency.
 """
 
 import sys
+from datetime import date
 
 import pytest
 from pathlib import Path
@@ -64,9 +65,9 @@ def test_ttm_derives_fcf_from_operating_cashflow_and_capex():
 
 def test_ttm_needs_all_four_quarters():
     three = {quarter: {"Free Cash Flow": 10} for quarter in QUARTERS[:3]}
-    annual = {"2025-12-31": {"Free Cash Flow": 99.0}}
+    annual = {"2026-06-30": {"Free Cash Flow": 99.0}}
     result = trailing_fcf(three, quarterly_income(*[250] * 4), annual,
-                          {"2025-12-31": {"Total Revenue": 500.0}})
+                          {"2026-06-30": {"Total Revenue": 500.0}})
     assert result.fcf == 99.0  # fell through to the annual basis
 
 
@@ -86,8 +87,8 @@ def test_annual_pairs_its_own_revenue():
 
 
 def test_annual_skips_a_year_missing_from_either_statement():
-    cashflow = {"2025-12-31": {"Free Cash Flow": 60.0}, "2024-12-31": {"Free Cash Flow": 40.0}}
-    income = {"2024-12-31": {"Total Revenue": 200.0}}
+    cashflow = {"2026-09-30": {"Free Cash Flow": 60.0}, "2025-09-30": {"Free Cash Flow": 40.0}}
+    income = {"2025-09-30": {"Total Revenue": 200.0}}
     result = trailing_fcf({}, {}, cashflow, income)
     assert (result.fcf, result.revenue) == (40.0, 200.0)
 
@@ -108,6 +109,7 @@ def test_negative_fcf_is_preserved():
 def test_non_numeric_and_missing_statements_return_none():
     assert trailing_fcf(None, None, None, None) is None
     assert trailing_fcf({}, {}, {}, {}) is None
+    assert trailing_fcf({"not-a-date": {}, **quarterly_cashflow(1, 1, 1)}, quarterly_income(5, 5, 5), {}, {}) is None
     assert trailing_fcf({"2025-12-31": "not a row"}, {}, {"2025-12-31": {"Free Cash Flow": "n/a"}},
                         {"2025-12-31": {"Total Revenue": 10.0}}) is None
 
@@ -166,15 +168,55 @@ def test_ocf_alias_preserves_zero_and_reported_fcf():
 @pytest.mark.parametrize("periods", [
     ["2026-06-30", "2026-03-31", "2025-12-31", "2025-06-30"],
     ["2026-06-30", "2026-06-29", "2026-03-31", "2025-12-31"],
-    ["not-a-date", "2026-03-31", "2025-12-31", "2025-09-30"],
 ])
-def test_gapped_or_invalid_quarters_fall_back_to_annual(periods):
+def test_gapped_quarters_fall_back_to_annual(periods):
     cf = {p: {"Free Cash Flow": 10} for p in periods}
     income = {p: {"Total Revenue": 100} for p in periods}
     assert trailing_fcf(cf, income, {}, {}) is None
-    result = trailing_fcf(cf, income, {"2025-12-31": {"Free Cash Flow": 99}},
-                          {"2025-12-31": {"Total Revenue": 500}})
+    result = trailing_fcf(cf, income, {max(periods): {"Free Cash Flow": 99}}, {max(periods): {"Total Revenue": 500}})
     assert result == (99, 500)
+
+
+# Amazon, in millions, from its filings: free cash flow and net sales.
+AMAZON = {
+    "2026-09-30": (-34_837, 201_944),
+    "2026-06-30": (-8_821, 200_606),
+    "2026-03-31": (-18_171, 181_519),
+    "2025-12-31": (14_937, 213_386),
+    "2025-09-30": (430, 180_169),
+}
+AMAZON_2025 = {"2025-12-31": {"Free Cash Flow": 7_695}}, {"2025-12-31": {"Total Revenue": 716_924}}
+
+
+def amazon(quarters):
+    cashflow = {quarter: {"Free Cash Flow": fcf} for quarter, (fcf, _) in quarters.items()}
+    sales = {quarter: {"Total Revenue": revenue} for quarter, (_, revenue) in quarters.items()}
+    return trailing_fcf(cashflow, sales, *AMAZON_2025)
+
+
+@pytest.mark.parametrize("december", [{}, {"2026-12-31": (None, None)}, {"2026-12-31": (None, 230_000)}])
+def test_a_new_quarter_without_cash_flow_leaves_the_last_twelve_months(december):
+    # Its September 10-Q: 168,300 from operations less 215,192 of purchases.
+    assert amazon(AMAZON | december) == (168_300 - 215_192, 797_455)
+
+
+def test_an_older_year_is_not_shown_when_later_quarters_are_known():
+    assert amazon({quarter: row for quarter, row in AMAZON.items() if quarter != "2026-06-30"}) is None
+
+
+def test_a_full_year_replaces_the_twelve_months_before_it():
+    # The 10-K is in, but Yahoo has no cash flow for December on its own yet: September's 12 months are older.
+    year = {"2026-12-31": {"Free Cash Flow": -50_000}}, {"2026-12-31": {"Total Revenue": 800_000}}
+    cashflow = {quarter: {"Free Cash Flow": fcf} for quarter, (fcf, _) in AMAZON.items()}
+    sales = {quarter: {"Total Revenue": revenue} for quarter, (_, revenue) in AMAZON.items()}
+    assert trailing_fcf(cashflow, sales, *year) == (-50_000, 800_000)
+
+
+@pytest.mark.parametrize("today, shown", [(date(2027, 6, 30), True), (date(2027, 7, 31), False)])
+def test_a_year_is_shown_for_18_months(set_today, today, shown):
+    set_today(today)
+    assert (amazon({}) is not None) is shown
+    assert (_extract_trailing_fcf(AMAZON_2025[0] | {"2026-12-31": {}})[0] is not None) is shown
 
 
 def test_53_week_quarter_dates_are_valid_ttm():

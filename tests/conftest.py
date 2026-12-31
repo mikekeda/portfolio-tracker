@@ -9,7 +9,7 @@ def set_today(monkeypatch):
 
     def set_today(day):
         clock = type("Clock", (date,), {"today": classmethod(lambda cls: day)})
-        monkeypatch.setattr("backend.utils.statement_trends.date", clock)
+        monkeypatch.setattr("backend.utils.fcf.date", clock)
 
     set_today(date(2026, 12, 30))
     return set_today

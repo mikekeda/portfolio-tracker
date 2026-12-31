@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from config import EQUITY_RISK_PREMIUM, GBP_FACTORS, RISK_FREE_RATE, SPY, TERMINAL_GROWTH_RATE, TIMEZONE
 from models import Instrument, PricesDaily
 from utils.market_data import get_risk_free_rates, market_http_session
-from backend.utils.fcf import operating_cashflow
+from backend.utils.fcf import is_current_year, operating_cashflow
 from backend.utils.fx import RateHistory, latest_rates_to_gbp, rate_history, rate_on
 from backend.utils.technical import PRICE_COLUMN
 from backend.utils.valuation import PENCE_CURRENCIES, currency_factor, market_cap_currency, statement_currency
@@ -243,12 +243,13 @@ def _extract_trailing_fcf(cashflow: dict[str, Any]) -> tuple[Optional[float], Op
             if sbc is not None and sbc > 0:
                 fcf -= sbc
             series.append(fcf)
+            newest = y
 
-    # 2) Require the most recent FCF to be positive — we can't project forward
+    # 2) Require the most recent FCF to be current and positive — we can't project forward
     # from a negative base.  Earlier negative years are kept in the series so
     # that the median and CAGR reflect the full history (including bad years)
     # rather than silently inflating the baseline by dropping them.
-    if not series or series[-1] <= 0:
+    if not series or series[-1] <= 0 or not is_current_year(newest):
         return None, None
 
     # 3) Calculate components for smoothing using the full series
