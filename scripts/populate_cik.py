@@ -2,13 +2,15 @@
 Populate CIK Script
 ===================
 Fetches the official SEC company tickers JSON and fills missing CIKs on Instruments.
-US tickers only (yahoo_symbol matched to SEC tickers; UK .L symbols stay NULL).
+US tickers only (yahoo_symbol matched to SEC tickers; symbols with an exchange suffix stay NULL).
+Runs nightly before the SEC earnings job, which skips instruments without a CIK.
 """
 
 import requests
 from sqlalchemy import select
 
 from config import SEC_USER_AGENT, logger
+from data import STOCKS_DELISTED
 from models import Instrument
 from scripts.update_data import get_session
 
@@ -37,39 +39,21 @@ def fetch_sec_ticker_map() -> dict[str, str]:
     return result
 
 
-def populate_ciks():
-    """Fill missing CIKs on instruments using SEC ticker data."""
+def populate_ciks() -> None:
+    """Give every instrument without a CIK the one SEC lists for its ticker."""
     ticker_map = fetch_sec_ticker_map()
 
     with get_session() as session:
-        instruments = session.scalars(select(Instrument).where(Instrument.cik.is_(None))).all()
-        updated_count = 0
-        no_sec_match = 0
+        # Another company can take over a delisted ticker.
+        instruments = session.scalars(
+            select(Instrument).where(Instrument.cik.is_(None), Instrument.yahoo_symbol.not_in(STOCKS_DELISTED))
+        ).all()
+        for instrument in instruments:
+            # Exact match only: BA.PA is a Paris stock, not Boeing's preferred share BA-PA.
+            instrument.cik = ticker_map.get(instrument.yahoo_symbol)
 
-        for inst in instruments:
-            # Yahoo format: "AAPL", "BRK-B" or "BRK.B"
-            # SEC format: "AAPL", "BRK-B"
-            candidate = inst.yahoo_symbol.upper()
-
-            # Handle "BRK.B" -> "BRK-B" normalization
-            candidate_normalized = candidate.replace(".", "-")
-
-            found_cik = ticker_map.get(candidate) or ticker_map.get(candidate_normalized)
-
-            if not found_cik:
-                no_sec_match += 1
-                continue
-
-            if inst.cik != found_cik:
-                inst.cik = found_cik
-                updated_count += 1
-
-        logger.info(
-            "CIK populate: candidates=%s, updated=%s, no SEC ticker match=%s",
-            len(instruments),
-            updated_count,
-            no_sec_match,
-        )
+        added = [instrument.yahoo_symbol for instrument in instruments if instrument.cik]
+        logger.info("CIK populate: added %d of %d missing: %s", len(added), len(instruments), added)
 
 
 if __name__ == "__main__":

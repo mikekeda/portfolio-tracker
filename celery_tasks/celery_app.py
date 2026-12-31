@@ -95,6 +95,12 @@ app.conf.beat_schedule = {
         "schedule": crontab(minute=0, hour=3),
         "args": (),
     },
+    # Before the SEC reports, so a new instrument's first report is read the same night.
+    "populate_ciks_nightly": {
+        "task": "celery_tasks.tasks.populate_ciks_task",
+        "schedule": crontab(minute=45, hour=3),
+        "args": (),
+    },
     # Fetch earnings reports from SEC EDGAR: Daily at 4 AM UTC (night time)
     # Runs every day at 4:00 AM UTC to fetch latest 10-Q/10-K filings and generate LLM summaries
     "fetch_earnings_reports_nightly": {

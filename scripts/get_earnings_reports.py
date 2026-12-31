@@ -45,6 +45,7 @@ import requests
 from sqlalchemy import Date, cast, func, or_, select
 from sqlalchemy.sql import text as sql_text
 
+from backend.utils.fcf import is_current_year
 from config import SEC_USER_AGENT, logger
 from models import EarningsReport, HoldingDaily, Instrument, InstrumentYahoo
 from scripts._earnings_common import (
@@ -88,6 +89,7 @@ def get_filing_metadata_candidates(cik: str, form_types: tuple[str, ...], limit:
     file 20-F (40-F for Canada) annually and everything else — quarterly results,
     but also AGM notices and governance updates — as 6-K, so callers pass a larger
     limit and let the LLM's is_earnings_report gate pick the results filing.
+    Filings older than 18 months are left out: that company has stopped reporting.
     """
 
     url = SEC_SUBMISSIONS_URL.format(cik=cik)
@@ -97,7 +99,7 @@ def get_filing_metadata_candidates(cik: str, form_types: tuple[str, ...], limit:
 
     candidates: list[dict] = []
     for i, form in enumerate(filings["form"]):
-        if form not in form_types:
+        if form not in form_types or not is_current_year(filings["filingDate"][i]):
             continue
         candidates.append(
             {
@@ -243,7 +245,7 @@ def get_earnings_report(ticker: str, cik: str, session, instrument_id: int):
     candidates = get_filing_candidates_any(cik)
 
     if not candidates:
-        logger.warning("No supported filings (10-Q/10-K/20-F/40-F/6-K) found for %s CIK %s", ticker, cik)
+        logger.info("No recent filings (10-Q/10-K/20-F/40-F/6-K) found for %s CIK %s", ticker, cik)
         return None
 
     for metadata in candidates:

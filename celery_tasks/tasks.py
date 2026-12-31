@@ -5,6 +5,7 @@ from scripts.update_returns import update_returns
 from scripts.fix_split_prices import fix_split_prices
 from scripts.get_earnings_reports import get_earnings_reports
 from scripts.get_uk_earnings_reports import get_uk_earnings_reports
+from scripts.populate_cik import populate_ciks
 from scripts.scrape_13f import main as scrape_13f_main
 from scripts.update_etf_holdings import refresh as refresh_etf_holdings
 from scripts.scrape_wisesheets_pe import update_pe_data
@@ -81,6 +82,12 @@ def update_pe_data_task():
 def update_pies_task():
     """Update Trading212 pies data from API."""
     update_pies()
+
+
+@app.task
+def populate_ciks_task():
+    """Find the SEC number of new instruments."""
+    populate_ciks()
 
 
 @app.task
