@@ -48,6 +48,8 @@ TIER_B_WEIGHTS = {
     "eps_revision_ratio_30d": 0.5,
 }
 Z_CLIP = 3.0
+# Lower means no more than "fails", and one loss of 80 times revenue would flatten everyone else's score.
+RULE_OF_40_FLOOR = -250.0
 
 
 def composite_score(features: pd.DataFrame) -> pd.Series:
@@ -57,6 +59,8 @@ def composite_score(features: pd.DataFrame) -> pd.Series:
     z = pd.DataFrame(index=features.index)
     for c in cols:
         x = pd.to_numeric(features[c], errors="coerce")
+        if c == "rule_of_40":
+            x = x.clip(lower=RULE_OF_40_FLOOR)
         std = x.std()
         z[c] = ((x - x.mean()) / std).clip(-Z_CLIP, Z_CLIP) if std and std > 0 else np.nan
 

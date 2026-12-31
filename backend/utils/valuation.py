@@ -20,6 +20,19 @@ def number(value) -> float | None:
     return None
 
 
+def ratio(numerator: float | None, denominator: float | None) -> float | None:
+    return numerator / denominator if numerator is not None and denominator is not None and denominator > 0 else None
+
+
+def net_margin(info: dict) -> float | None:
+    """Net income as a fraction of revenue; None without revenue."""
+    margin = number(info.get("profitMargins"))
+    # Yahoo sends 0 when the loss is more than about 2.5 times the revenue.
+    if margin == 0:
+        return ratio(number(info.get("netIncomeToCommon")), number(info.get("totalRevenue")))
+    return margin
+
+
 def statement_currency(symbol: str, info: dict) -> str | None:
     return STATEMENT_CURRENCY_OVERRIDES.get(symbol, info.get("financialCurrency"))
 
@@ -93,9 +106,6 @@ def valuation_metrics(symbol: str, info: dict, rates: dict, fcf: TrailingFcf | N
     net_debt = debt - cash if debt is not None and cash is not None else None
     ev = cap + net_debt if cap is not None and net_debt is not None else None
     raw_net_debt = raw_debt - raw_cash if info_currency and raw_debt is not None and raw_cash is not None else None
-
-    def ratio(numerator, denominator):
-        return numerator / denominator if numerator is not None and denominator is not None and denominator > 0 else None
 
     result = {
         "marketCap": cap,

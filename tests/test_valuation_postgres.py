@@ -48,7 +48,10 @@ def test_shared_valuation_reaches_detail_holdings_and_features(monkeypatch):
                               "pegRatio": 999, "mostRecentQuarter": 1790726400,
                               # The last results and the next: 28 October and 27 January.
                               "earningsTimestamp": 1793221200, "earningsTimestampStart": 1801083600,
-                              "isEarningsDateEstimate": symbol == "ASML"},
+                              "isEarningsDateEstimate": symbol == "ASML",
+                              # ASML's sales doubled to 500, with a loss of 2,000: four times as much. PBR's is unknown.
+                              "profitMargins": 0.0, "netIncomeToCommon": -2000 if symbol == "ASML" else None,
+                              "revenueGrowth": 1.0},
                         # The price of 10 is 20 times last year's EPS, and 20% yearly growth makes that a PEG of 1
                         estimates={"earnings_estimate": {
                             "0y": {"yearAgoEps": 0.5, "avg": 0.6, "currency": "USD"},
@@ -87,7 +90,11 @@ def test_shared_valuation_reaches_detail_holdings_and_features(monkeypatch):
                     assert detail["pe_history"] == {recent.isoformat(): 40.0}
                     # Since then the price halved to 10. PBR still earns 0.5 a share; ASML's P/E of 3 means 3.33.
                     assert detail["pe_basis_matches"] is holding["pe_basis_matches"] is (symbol == "PBR")
+                    margin, margin_pct, rule_of_40 = (-4, -400, 100 - 400) if symbol == "ASML" else (None, None, None)
+                    assert detail["fundamentals"]["profitMargins"] == margin
+                    assert (holding["profit_margins"], holding["rule_of_40_score"]) == (margin_pct, rule_of_40)
                     chart = await chart_view.get_chart_fundamentals(symbol, session=session)
+                    assert chart["data"][symbol]["profit_margins"] == margin_pct
                     assert chart["data"][symbol]["peg"] == pytest.approx(1)
                     # ASML is scored on March while September's results are out; PBR's have been read.
                     unread = date(2026, 9, 30) if symbol == "ASML" else None

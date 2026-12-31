@@ -6,7 +6,7 @@ import pytest
 
 from backend.utils.dcf import _compute_dcf_full
 from backend.utils.fcf import TrailingFcf
-from backend.utils.valuation import peg_ratio, valuation_metrics
+from backend.utils.valuation import net_margin, peg_ratio, valuation_metrics
 
 
 def info(**changes):
@@ -105,6 +105,23 @@ def test_missing_currency_is_not_assumed_usd(field):
     result = valuation_metrics("TEST", info(**{field: None}), {}, TrailingFcf(100, 500))
     assert result["fcfYield"] is None
     assert result["enterpriseValue"] is None
+
+
+@pytest.mark.parametrize(
+    "yahoo, income, revenue, expected",
+    [
+        (0.0, -628_267_008, 142_880_000, -4.397),  # AST SpaceMobile lost 4.4 times its revenue
+        (0.0, -832_681_024, None, None),  # Summit has no revenue
+        (0.0, -5, 0, None),
+        (0.0, None, 100, None),
+        (0.0, -14_100_000, -18_900_000, None),  # a fund's negative revenue would make its loss a gain
+        (0.2, 10, 100, 0.2),  # Yahoo's own figure counts
+        (None, 10, 100, None),
+    ],
+)
+def test_a_zero_margin_from_yahoo_is_a_loss_too_large_to_send(yahoo, income, revenue, expected):
+    margin = net_margin({"profitMargins": yahoo, "netIncomeToCommon": income, "totalRevenue": revenue})
+    assert margin == (expected and pytest.approx(expected, abs=0.001))
 
 
 @pytest.mark.parametrize("denominator", [0, -1, float("nan"), float("inf"), True])

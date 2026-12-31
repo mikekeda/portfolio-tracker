@@ -12,7 +12,7 @@ from backend.app import get_db_session
 from backend.utils.dcf import get_dcf_analyses, get_effective_betas
 from backend.utils.drawdown import compute_max_drawdown, underwater_series
 from backend.utils.fcf import trailing_fcf
-from backend.utils.valuation import peg_ratio, valuation_metrics
+from backend.utils.valuation import net_margin, peg_ratio, valuation_metrics
 from backend.utils.form13f import _get_form13f_for_instruments
 from backend.utils.market_breadth import compute_live_rolling_breadth
 from utils.market_data import (
@@ -465,6 +465,7 @@ async def build_portfolio(session: AsyncSession, show_all: bool = False) -> dict
         # info["freeCashflow"] is levered and understates the statements — see utils/fcf.py.
         fcf = trailing_fcf(yh.quarterly_cashflow, quarterly_income_stmt, yh.cashflow, yh.income_stmt) if yh else None
         valuation = valuation_metrics(holding.instrument.yahoo_symbol, info, currency_rates, fcf)
+        margin = net_margin(info)
         roic_ttm_series = (
             get_roic_ttm_series(yh.quarterly_balance_sheet, quarterly_income_stmt) if yh else []
         )
@@ -518,7 +519,7 @@ async def build_portfolio(session: AsyncSession, show_all: bool = False) -> dict
                 else None,
                 # Full precision throughout — these feed screener evaluation.
                 "peg_ratio": peg_ratio(info, yh.estimates if yh else None, currency_rates),
-                "profit_margins": info["profitMargins"] * 100.0 if info.get("profitMargins") is not None else None,
+                "profit_margins": margin * 100.0 if margin is not None else None,
                 "gross_margin": info["grossMargins"] * 100.0 if info.get("grossMargins") is not None else None,
                 "operating_margin": info["operatingMargins"] * 100.0
                 if info.get("operatingMargins") is not None
@@ -563,8 +564,8 @@ async def build_portfolio(session: AsyncSession, show_all: bool = False) -> dict
                 if info.get("shortPercentOfFloat") is not None
                 else None,
                 "rsi": rsi_data.get(holding.instrument.yahoo_symbol),
-                "rule_of_40_score": (info.get("revenueGrowth", 0) * 100) + (info.get("profitMargins", 0) * 100)
-                if (info.get("revenueGrowth") is not None and info.get("profitMargins") is not None)
+                "rule_of_40_score": (info["revenueGrowth"] + margin) * 100
+                if (info.get("revenueGrowth") is not None and margin is not None)
                 else None,  # Keep full precision
                 # Technical indicators calculated from price history
                 "sma_20": technical_data.get(holding.instrument.yahoo_symbol, {}).get("sma_20"),

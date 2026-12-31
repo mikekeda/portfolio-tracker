@@ -16,7 +16,7 @@ from backend.utils.form13f import _get_form13f_for_instruments, estimated_holder
 from backend.utils.pe_history import basis_matches, harmonic_mean_pe, pe_series, trailing_points
 from backend.utils.piotroski import get_piotroski_f_score
 from backend.utils.statement_trends import newer_quarter
-from backend.utils.valuation import peg_ratio, valuation_metrics
+from backend.utils.valuation import net_margin, peg_ratio, valuation_metrics
 from backend.utils.roic import get_roic
 from backend.views._etf_overlay import apply_derived_to_instrument, fund_derived_metrics
 from backend.views._shared import closes_in, get_rates
@@ -313,7 +313,7 @@ async def get_instrument(
         "operatingCashflow": yd.get("operatingCashflow"),
         "revenuePerShare": yd.get("revenuePerShare"),
         "revenueGrowth": yd.get("revenueGrowth"),
-        "profitMargins": yd.get("profitMargins"),
+        "profitMargins": net_margin(yd),
         "returnOnAssets": yd.get("returnOnAssets"),
         "returnOnEquity": yd.get("returnOnEquity"),
         # Rounded to match portfolio.py so the composite score is identical on both pages
