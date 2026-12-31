@@ -132,9 +132,8 @@ def compute_returns(
     and that TWRR correctly accounts for cash flows between snapshot dates.
 
     NOTE: PortfolioDaily is expected to have a row for every calendar day (including
-    weekends), which is guaranteed by backfill_portfolio_daily.py using timedelta(days=1).
-    If the backfill ever skips non-trading days, this function remains correct because
-    accumulated_cf collects all flows between consecutive snapshots.
+    weekends); fix_snapshot_gaps.py fills missing ones. Across a gap this function remains
+    correct because accumulated_cf collects all flows between consecutive snapshots.
 
     target_dates: if provided, irr() is only called for those dates; state is still
                   accumulated for every day. Pass None to compute for all dates (rebuild).
@@ -216,7 +215,7 @@ def update_returns(rebuild: bool = False) -> None:
         cash_flows = load_daily_cash_flows(session)
 
         if not snapshots:
-            logger.warning("No PortfolioDaily rows found with a value. Run backfill first.")
+            logger.warning("No PortfolioDaily rows found with a value. Run scripts/update_data.py first.")
             return
 
         logger.info("Loaded %d portfolio snapshots, %d cash-flow dates", len(snapshots), len(cash_flows))

@@ -91,13 +91,13 @@ All scripts are located in the `scripts/` directory. When running manually, you 
 
 ```bash
 # From the project root directory
-PYTHONPATH=/home/debian/sites/portfolio_tracker python scripts/backfill_portfolio_daily.py
+PYTHONPATH=/home/debian/sites/portfolio_tracker python scripts/update_returns.py --rebuild
 PYTHONPATH=/home/debian/sites/portfolio_tracker python scripts/update_data.py
 ```
 
 **Available Scripts:**
 
-- **`backfill_portfolio_daily.py`**: Backfill and calculate MWRR/TWRR metrics for historical dates
+- **`fix_snapshot_gaps.py`**: Rebuild missing daily holdings and portfolio snapshots from the last live one (`--dry-run` to preview)
 - **`update_returns.py`**: Fast incremental MWRR/TWRR updates (`--rebuild` for full historical recalculation)
 - **`update_data.py`**: Update all database tables with fresh API data
 - **`backfill_currency_rates.py`**: Backfill historical currency exchange rates

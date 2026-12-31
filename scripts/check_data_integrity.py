@@ -419,9 +419,9 @@ CHECKS: list[tuple[str, str, str, str]] = [
     (
         "portfolio_gaps",
         "missing PortfolioDaily snapshot days (> 3-day hole)",
-        "update_data didn't run those days (host down, Celery dead). Recompute snapshots "
-        "with scripts/backfill_portfolio_daily.py, then scripts/update_returns.py --rebuild "
-        "so MWRR/TWRR incorporate the filled days.",
+        "update_data didn't run those days (host down, Celery dead). Rebuild them with "
+        "scripts/fix_snapshot_gaps.py (only days after the first HoldingDaily row), then "
+        "scripts/update_returns.py --rebuild so MWRR/TWRR incorporate the filled days.",
         """
         SELECT prev_date, date, date - prev_date AS gap_days
         FROM (SELECT date, lag(date) OVER (ORDER BY date) AS prev_date
@@ -472,9 +472,9 @@ CHECKS: list[tuple[str, str, str, str]] = [
         "holdings_gaps",
         "holes inside a position's daily snapshots (5-90 days) with no sell in the gap",
         "The position was open through the gap yet has no snapshots — update_data didn't "
-        "run those days. backfill_portfolio_daily covers portfolio totals but per-holding "
-        "rows stay lost; note it and move on. (Closed-and-reopened positions are excluded "
-        "automatically via a sell transaction inside the gap window.)",
+        "run those days. scripts/fix_snapshot_gaps.py rebuilds days without any holdings; a "
+        "day missing for this position alone needs --redo. (Closed-and-reopened positions are "
+        "excluded automatically via a sell transaction inside the gap window.)",
         """
         SELECT i.yahoo_symbol, t.prev_date, t.date, t.date - t.prev_date AS gap_days
         FROM (SELECT instrument_id, date,
