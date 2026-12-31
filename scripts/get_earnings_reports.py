@@ -22,9 +22,10 @@ Coverage model — "latest-only, forward-looking":
 
 Selection:
   * Work-pending gate: an instrument is a candidate only while its newest
-    canonical (non-PR) summary predates its latest Yahoo earnings date.
-    Once the post-announcement filing is summarised it leaves the queue,
-    so a fixed ORDER BY + LIMIT cannot starve the remaining instruments.
+    canonical (non-PR) summary predates its latest Yahoo earnings date, or
+    covers an earlier quarter than Yahoo's latest. Once the filing for that
+    quarter is summarised it leaves the queue, so a fixed ORDER BY + LIMIT
+    cannot starve the remaining instruments.
   1. Instruments with zero ``EarningsReport`` rows ("never-seen") first,
      so brand-new instruments in the portfolio get their current filing
      summarised before we refresh existing ones.
@@ -42,7 +43,7 @@ from datetime import date, timedelta
 from time import perf_counter, sleep
 
 import requests
-from sqlalchemy import Date, cast, func, or_, select
+from sqlalchemy import Date, and_, cast, func, or_, select
 from sqlalchemy.sql import text as sql_text
 
 from backend.utils.fcf import is_current_year
@@ -425,15 +426,17 @@ def get_earnings_reports(limit: int = 100, only_holdings: bool = False):
 
         # Newest canonical (non-PR) summary per instrument. PR placeholders must
         # not count here — they'd mask the still-missing SEC filing they stand in for.
-        last_canonical_created = (
-            select(func.max(EarningsReport.created_at))
-            .where(
-                EarningsReport.instrument_id == Instrument.id,
-                func.coalesce(EarningsReport.metrics["report_type"].astext, "") != PR_REPORT_TYPE,
-            )
-            .correlate(Instrument)
-            .scalar_subquery()
+        canonical = (
+            EarningsReport.instrument_id == Instrument.id,
+            func.coalesce(EarningsReport.metrics["report_type"].astext, "") != PR_REPORT_TYPE,
         )
+        last_canonical_created = (
+            select(func.max(EarningsReport.created_at)).where(*canonical).correlate(Instrument).scalar_subquery()
+        )
+        last_canonical_period = (
+            select(func.max(EarningsReport.date)).where(*canonical).correlate(Instrument).scalar_subquery()
+        )
+        latest_quarter = cast(func.to_timestamp(InstrumentYahoo.info["mostRecentQuarter"].as_float()), Date)
 
         query = (
             select(
@@ -448,13 +451,19 @@ def get_earnings_reports(limit: int = 100, only_holdings: bool = False):
                 Instrument.cik.is_not(None),
                 InstrumentYahoo.earnings != "{}",
                 max_earnings_date_expr.is_not(None),
-                # Work-pending gate: drop instruments whose newest canonical summary
-                # already postdates their last Yahoo announcement. Without it a fixed
-                # ORDER BY + LIMIT re-selects the same instruments every night and the
-                # rest starve (holdings sat on PR placeholders for months, 2026-07).
+                # Work-pending gate: only instruments whose latest results are not summarised yet.
+                # Without it ORDER BY + LIMIT picks the same ones every night and the rest starve.
                 or_(
                     last_canonical_created.is_(None),
                     cast(last_canonical_created, Date) < cast(max_earnings_date_expr, Date),
+                    # Banks file weeks after they announce: a summary made in between is still the quarter before.
+                    last_canonical_period < latest_quarter,
+                    # Foreign papers are stored by filing date: one from between the quarter and its
+                    # announcement is not the results.
+                    and_(
+                        last_canonical_period.between(latest_quarter + 1, latest_quarter + 60),
+                        last_canonical_period < cast(max_earnings_date_expr, Date),
+                    ),
                 ),
             )
             .order_by(
