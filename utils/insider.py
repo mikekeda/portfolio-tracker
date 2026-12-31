@@ -29,9 +29,17 @@ ZERO_TOLERANCE = 1e-6
 # "Sale at price 12.34 per share.", "Purchase at price ...", "Sale (Multiple
 # Prices)" without an explosion of literals. Anything not matched is treated
 # as a non-open-market event (stock award/grant, option exercise, gift,
-# vesting, conversion, disposition) and ignored.
-_BUY_KEYWORDS = ("purchase", "buy", "acquired open market")
-_SELL_KEYWORDS = ("sale", "sell", "sold open market")
+# vesting, conversion) and ignored.
+_BUY_KEYWORDS = ("purchase", "buy", "acquired open market", "acquisition in the public market")
+_SELL_KEYWORDS = ("sale", "sell", "sold open market", "disposition in the public market")
+# The company buying its own shares, automatic plans, and a wording Yahoo used for both directions.
+_IGNORED_KEYWORDS = ("buy back", "repurchase", "purchase/ownership plan", "acquisition or disposition")
+# The company itself, and large holders who are neither director nor officer.
+_IGNORED_POSITIONS = (
+    "issuer",
+    "10% security holder of issuer",
+    "beneficial owner of more than 10% of a class of security",
+)
 
 
 class InsiderSignal(TypedDict):
@@ -45,6 +53,8 @@ def _classify(transaction: Any) -> Optional[str]:
     if not isinstance(transaction, str):
         return None
     s = transaction.lower()
+    if any(k in s for k in _IGNORED_KEYWORDS):
+        return None
     # Order matters: "sale" appears in some "Stock Sale (Open Market)" strings,
     # check sell keywords before buy to avoid a "purchase" substring inside an
     # award description being classified as a buy.
@@ -98,8 +108,9 @@ def compute_insider_signal(
     """Aggregate yfinance insider transactions over the trailing 90 days.
 
     Returns counts of distinct insiders who *net-bought* and *net-sold* over the
-    window and the signed net value of all open-market trades (positive => net
-    buying). Empty/malformed input returns zeros — callers can distinguish "no
+    window and the signed net value of their open-market trades (positive => net
+    buying). The company itself and mere large shareholders are left out.
+    Empty/malformed input returns zeros — callers can distinguish "no
     activity" from "no coverage" via NULL-vs-0 in the column itself, since
     ingestion never calls this when the yfinance fetch fails (the column stays
     NULL, or keeps that day's earlier value).
@@ -121,7 +132,7 @@ def compute_insider_signal(
         # ``Transaction`` is currently empty in yfinance 0.2.x but we keep it as
         # a fallback in case a future release moves the description back.
         side = _classify(_get(row, "Text", "Transaction", "text", "transaction"))
-        if side is None:
+        if side is None or str(_get(row, "Position", "position")).lower() in _IGNORED_POSITIONS:
             continue
 
         tx_date = _parse_date(_get(row, "Start Date", "start_date", "Date Reported", "date"))

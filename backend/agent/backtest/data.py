@@ -106,6 +106,7 @@ SCREENER_CUTOVERS = (
     date(2026, 12, 2),  # Yahoo stopped sending PEG, so both PEG screeners failed for everyone
     date(2026, 12, 30),  # PEG computed from EPS estimates; P/E history on twelve months of earnings
     date(2026, 12, 31),  # cash flow gaps filled from SEC filings; large price moves no longer hide the P/E history
+    date(2027, 1, 1),  # company buybacks no longer count as insider buying; true margins for very large losses
 )
 
 
