@@ -190,14 +190,12 @@ const Transactions = () => {
   }, [data, yearFilter, dateFrom, dateTo, periodTransactions]);
 
   // ── ISA allowance for the relevant tax year ───────────────────────────────
-  // ISA tax year = 6 Apr Y → 5 Apr Y+1.
-  // Default view (no year selected) uses backend-computed current tax year values.
-  // When a calendar year is selected, we approximate by summing deposits inside that tax year window.
+  // No year or this year: the tax year open today (6 April to 5 April), from the backend.
+  // An earlier year: the deposits of the tax year that starts in it.
   const isaData = useMemo(() => {
     if (!data) return null;
 
-    // Default view: rely on backend-computed current tax year values.
-    if (!yearFilter) {
+    if (!yearFilter || yearFilter === String(new Date().getFullYear())) {
       const total = data.summary.isa_allowance_total ?? 20000;
       const used = data.summary.isa_allowance_used ?? 0;
       const remaining = data.summary.isa_allowance_remaining ?? Math.max(0, total - used);

@@ -16,6 +16,8 @@ jest.mock('recharts', () => ({
   XAxis: () => null, YAxis: () => null,
 }));
 
+afterEach(() => jest.useRealTimers());
+
 beforeEach(() => {
   window.IntersectionObserver = jest.fn(() => ({ observe: jest.fn(), disconnect: jest.fn() }));
 });
@@ -129,4 +131,29 @@ test('the F-Score tile leaves out checks without data', async () => {
   portfolioAPI.getInstrument.mockResolvedValue(data);
   render(<Stock />);
   expect(await screen.findByText('2/2')).toHaveClass('positive');
+});
+
+const showOn = (now, isEstimate) => {
+  jest.useFakeTimers('modern').setSystemTime(new Date(now));
+  const data = payload(true);
+  // Microsoft: after the close in New York on 27 January.
+  data.fundamentals.nextEarningsDate = Date.UTC(2027, 0, 27, 21) / 1000;
+  data.fundamentals.nextEarningsDateIsEstimate = isEstimate;
+  portfolioAPI.getInstrument.mockResolvedValue(data);
+  render(<Stock />);
+};
+
+test.each([
+  ['2026-12-31T08:00:00Z', true, 'Next earnings: 27 Jan 2027 (estimated) · in 27 days'],
+  ['2027-01-26T08:00:00Z', false, 'Next earnings: 27 Jan 2027 · in 1 days'],
+  ['2027-01-27T08:00:00Z', false, 'Next earnings: 27 Jan 2027 · in 0 days'],
+])('the next earnings are counted in calendar days: %s', async (now, isEstimate, title) => {
+  showOn(now, isEstimate);
+  expect((await screen.findByText('Earnings', { exact: true })).closest('.kpi')).toHaveAttribute('title', title);
+});
+
+test('results from last night are not the next earnings', async () => {
+  showOn('2027-01-28T08:00:00Z', false);
+  await screen.findByRole('heading', { name: 'Valuation Multiples' });
+  expect(screen.queryByText('Earnings', { exact: true })).not.toBeInTheDocument();
 });

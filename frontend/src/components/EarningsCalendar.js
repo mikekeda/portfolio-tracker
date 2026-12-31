@@ -110,7 +110,7 @@ const EventChip = ({ event, onDayClick }) => {
     <button
       className={`ec-chip ${eventChipClass(event)}${event.signal ? ` ec-chip-sig-${event.signal}` : ''}`}
       onClick={(e) => { e.stopPropagation(); onDayClick(event.date); }}
-      title={`${event.name}${surpriseTip}${signalTip}`}
+      title={`${event.name}${event.date_is_estimate ? ' · estimated date' : ''}${surpriseTip}${signalTip}`}
     >
       <span className="ec-chip-symbol">{event.symbol}</span>
       {event.surprise_pct != null && (
@@ -168,7 +168,7 @@ const DayDetail = ({ date, events }) => {
               <div className="ec-day-event-header">
                 <Link to={`/stock/${ev.symbol}`} className="ec-detail-symbol">{ev.symbol}</Link>
                 <span className={`ec-detail-badge ec-detail-badge-${ev.type}`}>
-                  {ev.type === 'upcoming' ? 'Upcoming' : 'Past'}
+                  {ev.type === 'upcoming' ? `Upcoming${ev.date_is_estimate ? ' (est.)' : ''}` : 'Past'}
                 </span>
                 {ev.signal && <SignalPill signal={ev.signal} conviction={ev.conviction} />}
               </div>
@@ -328,7 +328,7 @@ const ListView = ({ year, month, eventsByDate, onDayClick, selectedDate }) => {
                           {ev.price_change_pct >= 0 ? '+' : ''}{ev.price_change_pct.toFixed(1)}%
                         </span>
                       )}
-                      {ev.type === 'upcoming' && (
+                      {ev.date_is_estimate && (
                         <span className="ec-list-event-est">est.</span>
                       )}
                     </div>
@@ -434,7 +434,7 @@ const NextUpcoming = ({ allEvents, onJump }) => {
   });
   const symbols = sameDay
     .slice(0, 4)
-    .map((e) => e.symbol)
+    .map((e) => `${e.symbol}${e.date_is_estimate ? ' (est.)' : ''}`)
     .join(', ');
   const extra = sameDay.length > 4 ? ` +${sameDay.length - 4}` : '';
 

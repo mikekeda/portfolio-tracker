@@ -30,7 +30,7 @@ async def get_earnings_calendar(
     Return earnings events for all (or portfolio-only) instruments.
     Sources:
       - Past: InstrumentYahoo.earnings JSONB keys (EPS data from Yahoo)
-      - Future: InstrumentYahoo.info.earningsTimestamp
+      - Future: InstrumentYahoo.info.earningsTimestampStart
       - Enriched with has_report flag from EarningsReport table
     """
     today = datetime.now(TIMEZONE).date()
@@ -174,8 +174,9 @@ async def get_earnings_calendar(
                 }
             )
 
-        # ── Upcoming event from Yahoo info.earningsTimestamp ──────────────
-        ts = (yh.info or {}).get("earningsTimestamp")
+        # ── Upcoming event from Yahoo info.earningsTimestampStart ─────────
+        # Not earningsTimestamp: it stays on the last results until the company confirms the next date.
+        ts = (yh.info or {}).get("earningsTimestampStart")
         if ts:
             try:
                 upcoming_date = datetime.fromtimestamp(int(ts), tz=TIMEZONE).date()
@@ -188,6 +189,7 @@ async def get_earnings_calendar(
                         "symbol": symbol,
                         "name": name,
                         "type": "upcoming",
+                        "date_is_estimate": bool(yh.info.get("isEarningsDateEstimate")),
                         "has_report": False,
                         "eps_estimate": None,
                         "eps_actual": None,

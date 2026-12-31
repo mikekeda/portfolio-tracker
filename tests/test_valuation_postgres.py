@@ -45,7 +45,10 @@ def test_shared_valuation_reaches_detail_holdings_and_features(monkeypatch):
                               "totalDebt": 200, "totalCash": 50, "ebitda": 100, "totalRevenue": 500,
                               "enterpriseValue": 999999, "enterpriseToEbitda": 999, "priceToBook": 999,
                               "trailingPE": 3 if symbol == "ASML" else 20,
-                              "pegRatio": 999, "mostRecentQuarter": 1790726400},
+                              "pegRatio": 999, "mostRecentQuarter": 1790726400,
+                              # The last results and the next: 28 October and 27 January.
+                              "earningsTimestamp": 1793221200, "earningsTimestampStart": 1801083600,
+                              "isEarningsDateEstimate": symbol == "ASML"},
                         # The price of 10 is 20 times last year's EPS, and 20% yearly growth makes that a PEG of 1
                         estimates={"earnings_estimate": {
                             "0y": {"yearAgoEps": 0.5, "avg": 0.6, "currency": "USD"},
@@ -93,6 +96,8 @@ def test_shared_valuation_reaches_detail_holdings_and_features(monkeypatch):
                         # A profit, and a better return on the same assets; the other checks lack data.
                         assert row["f_score"] == 2 and set(row["f_score_details"].values()) == {True, None}
                         assert row["f_score_years"] == ["2025-12-31", "2024-12-31"]
+                    assert detail["fundamentals"]["nextEarningsDate"] == 1801083600
+                    assert detail["fundamentals"]["nextEarningsDateIsEstimate"] is (symbol == "ASML")
                     assert detail["fundamentals"]["priceToBook"] is None
                     assert detail["fundamentals"]["enterpriseValue"] != 999999
                     if symbol == "PBR":

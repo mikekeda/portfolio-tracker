@@ -17,6 +17,8 @@ jest.mock('recharts', () => ({
 const dividend = (date, ticker, total) => ({ id: `${date}-${ticker}`, date, ticker, name: ticker, total,
   action: 'Dividend (Dividend)', fees: 0, quantity: 1 });
 
+afterEach(() => jest.useRealTimers());
+
 beforeEach(() => {
   portfolioAPI.getTransactions.mockResolvedValue({
     years: [2026, 2025], transactions: [
@@ -54,4 +56,29 @@ test('date range applies to payer totals and chart; empty range clears both', as
   expect(screen.getByText('0 paying stocks')).toBeInTheDocument();
   expect(screen.getByText('No dividends recorded')).toBeInTheDocument();
   expect(screen.getByText('No dividends in this period')).toBeInTheDocument();
+});
+
+const FULL_2026 = { isa_tax_year: '2026/27', isa_allowance_total: 20000, isa_allowance_used: 20000, isa_allowance_remaining: 0 };
+const EMPTY_2027 = { isa_tax_year: '2027/28', isa_allowance_total: 20000, isa_allowance_used: 0, isa_allowance_remaining: 20000 };
+
+test.each([
+  ['2027-02-01', FULL_2026, '2027', 'ISA Allowance 2026/27', '£0 left', '£20,000 of £20,000 used'],
+  ['2027-02-01', FULL_2026, '2025', 'ISA Allowance 2025/26', '£8,000 left', '£12,000 of £20,000 used'],
+  ['2027-06-01', EMPTY_2027, '2027', 'ISA Allowance 2027/28', '£20,000 left', '£0 of £20,000 used'],
+  ['2027-06-01', EMPTY_2027, '2026', 'ISA Allowance 2026/27', '£0 left', '£20,000 of £20,000 used'],
+])('on %s the backend has %j and year %s shows %s', async (today, summary, year, label, left, used) => {
+  jest.useFakeTimers('modern').setSystemTime(new Date(`${today}T12:00:00Z`));
+  const deposit = (date, total) => ({ ...dividend(date, null, total), action: 'Deposit' });
+  portfolioAPI.getTransactions.mockResolvedValue({
+    years: [2027, 2026, 2025],
+    // A tax year runs from 6 April to 5 April. Dividends don't count towards it.
+    transactions: [dividend('2027-01-15', 'NEW', 5), deposit('2026-04-06', 20000), deposit('2026-04-05', 5000),
+      deposit('2025-04-06', 7000), deposit('2025-04-05', 3000)],
+    summary, top_dividend_payers: [], dividends_chart: [],
+  });
+  render(<Transactions />);
+  fireEvent.change(await screen.findByRole('combobox'), { target: { value: year } });
+  const card = screen.getByText(label).parentElement;
+  expect(card).toHaveTextContent(left);
+  expect(card).toHaveTextContent(used);
 });

@@ -326,7 +326,9 @@ async def get_instrument(
         "currentPrice": yd.get("currentPrice") or yd.get("regularMarketPrice"),
         "grossMargins": yd.get("grossMargins"),
         "operatingMargins": yd.get("operatingMargins"),
-        "nextEarningsDate": yd.get("earningsTimestamp"),
+        # earningsTimestamp stays on the last results until the company confirms the next date.
+        "nextEarningsDate": yd.get("earningsTimestampStart"),
+        "nextEarningsDateIsEstimate": bool(yd.get("isEarningsDateEstimate")),
         "_rawCurrency": yd.get("financialCurrency"),
         # Percent, statement-based with info-proxy fallback (same as Holdings)
         "roic": get_roic(yd, instrument.yahoo.balance_sheet, instrument.yahoo.income_stmt)

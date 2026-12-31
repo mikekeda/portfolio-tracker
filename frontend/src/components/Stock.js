@@ -1202,15 +1202,15 @@ const Stock = () => {
       const ts = f.nextEarningsDate;
       if (!ts) return [];
       const d = new Date(ts * 1000);
-      const now = new Date();
-      const diffDays = Math.round((d - now) / 86400000);
-      if (diffDays < -30 || diffDays > 365) return [];
+      // Calendar days: results from last night are over, not "in 0 days".
+      const diffDays = Math.round((new Date(d).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / 86400000);
+      if (diffDays < 0 || diffDays > 365) return [];
       const label = d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
-      const tooltip = `Next earnings: ${d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })} · ${diffDays >= 0 ? `in ${diffDays} days` : `${-diffDays} days ago`}`;
+      const tooltip = `Next earnings: ${d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}${f.nextEarningsDateIsEstimate ? ' (estimated)' : ''} · in ${diffDays} days`;
       return [{
         label: 'Earnings',
         value: label,
-        className: diffDays >= 0 && diffDays <= 14 ? 'negative' : '',
+        className: diffDays <= 14 ? 'negative' : '',
         tooltip,
       }];
     })(),
