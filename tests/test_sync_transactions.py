@@ -333,3 +333,58 @@ def test_importing_orders_keeps_split_fills_and_skips_what_the_csv_already_had()
             assert [(cost["quantity"], cost["currency"]) for cost in row.fees] == [(-0.38, "GBP")]
 
     run_against_postgres(exercise)
+
+
+def test_an_order_that_never_filled_is_not_a_transaction():
+    from sqlalchemy import select
+
+    from models import TransactionHistory
+
+    def order(order_id, **changes):
+        details = {"id": order_id, "side": "BUY", "type": "LIMIT", "ticker": "ACME_US_EQ",
+                   "createdAt": "2026-09-17T12:00:00Z"}  # fmt: skip
+        return {"order": details | changes}
+
+    raw = [
+        order(1, status="CANCELLED"),
+        order(2, status="CANCELLED", filledQuantity=0, filledValue=0),
+        order(3, status="FILLED", filledQuantity=4, filledValue=100),  # sent without a fill record
+    ]
+
+    def exercise(session):
+        stats = dict.fromkeys(("errors", "order_skipped", "dedup_skipped", "order_imported"), 0)
+        module._import_orders(raw, set(), {"ACME_US_EQ": "ACME"}, {"ACME_US_EQ": "USD"}, session, stats)
+        session.flush()
+        assert (stats["order_skipped"], stats["order_imported"], stats["errors"]) == (2, 1, 0)
+        [row] = session.scalars(select(TransactionHistory))
+        assert (row.csv_id, row.quantity, row.total) == ("api:order:3", 4, 100)
+
+    run_against_postgres(exercise)
+
+
+@pytest.mark.parametrize("sent", [10, -10])
+def test_withdrawals_are_stored_as_money_leaving_like_the_csv_does(sent):
+    from sqlalchemy import select
+
+    from models import TransactionAction, TransactionHistory
+
+    def cash(reference, when, kind, amount):
+        return {"reference": reference, "dateTime": when, "type": kind, "amount": amount}
+
+    raw = [
+        cash("w1", "2026-09-17T12:00:00Z", "WITHDRAW", sent),  # the CSV export already had this one
+        cash("w2", "2026-09-18T12:00:00Z", "WITHDRAW", sent),
+        cash("d1", "2026-09-18T12:00:00Z", "DEPOSIT", 500),
+    ]
+
+    def exercise(session):
+        session.add(stored("csv-1", action=TransactionAction.WITHDRAWAL, ticker=None, quantity=0.0, total=-10.0))
+        session.flush()
+        stats = dict.fromkeys(("errors", "cash_skipped", "dedup_skipped", "cash_imported"), 0)
+        module._import_cash(raw, {"csv-1"}, session, stats)
+        session.flush()
+        assert (stats["dedup_skipped"], stats["cash_imported"], stats["errors"]) == (1, 2, 0)
+        rows = session.scalars(select(TransactionHistory).where(TransactionHistory.csv_id.in_(["w2", "d1"])))
+        assert {row.csv_id: row.total for row in rows} == {"w2": -10, "d1": 500}
+
+    run_against_postgres(exercise)

@@ -334,6 +334,12 @@ def _blank(value: Any) -> bool:
     return value is None or (isinstance(value, str) and value.strip() in ("", "NONE"))
 
 
+def _has_quote(info: dict[str, Any]) -> bool:
+    """Whether Yahoo answered with a real profile rather than nothing or a dead symbol's stub."""
+    # An empty dict is not enough: yfinance adds a trailingPegRatio key even when Yahoo sent nothing.
+    return info.get("regularMarketPrice") is not None or info.get("marketCap") is not None
+
+
 def _preserve_profile(cached: dict[str, Any], fresh: dict[str, Any], symbol: str) -> dict[str, Any]:
     """Fresh Yahoo info, with profile fields carried over from `cached` where blank.
 
@@ -525,7 +531,7 @@ def update_holdings() -> list[HoldingDaily]:
 
             # Upsert InstrumentYahoo (detached Yahoo blobs)
             yahoo_row = session.get(InstrumentYahoo, instrument.id)
-            if not yahoo_data:
+            if not _has_quote(yahoo_data):
                 # A transient yfinance failure returns empty payloads — keep the
                 # cached blobs (and don't create a row with an empty info, which
                 # would break quoteType lookups downstream).
@@ -996,14 +1002,16 @@ def _oldest_statement_period(*statements: Optional[dict[str, Any]]) -> Optional[
 def _quarterly_due(stored_quarter: Optional[date], latest_quarter: Optional[date]) -> bool:
     """Whether quarterly statements need refetching.
 
-    Yahoo omits mostRecentQuarter for ~44 instruments; for those fall back to the
-    age of what we hold, so they still refresh instead of either freezing forever
-    or refetching on every run.
+    Yahoo omits mostRecentQuarter for ~44 instruments, and for some it stops moving;
+    for those fall back to the age of what we hold, so they still refresh instead of
+    either freezing forever or refetching on every run.
     """
     if stored_quarter is None:
         return True
     if latest_quarter is not None:
-        return (latest_quarter - stored_quarter).days > QUARTER_MATCH_TOLERANCE_DAYS
+        ahead = (latest_quarter - stored_quarter).days
+        if ahead >= -QUARTER_MATCH_TOLERANCE_DAYS:
+            return ahead > QUARTER_MATCH_TOLERANCE_DAYS
     return (datetime.now(TIMEZONE).date() - stored_quarter).days > QUARTER_STALE_DAYS
 
 
@@ -1032,15 +1040,15 @@ def fetch_profile_for_ticker(
     try:
         yahoo_data["info"] = scrub_for_json(ticker.info)
 
-        if yahoo_data["info"].get("quoteType") == "ETF":
-            # ETF don't have cashflow, earnings, recommendations, analyst_price_targets, splits
-            return ticker.ticker, yahoo_data
-
         # Ahead of the flaky modules: the split-refetch window in update_prices needs it promptly.
         try:
             yahoo_data["splits"] = scrub_for_json(ticker.splits.to_dict())
         except Exception as exc:  # noqa: BLE001 — yfinance raises a wide variety here
             logger.warning("Failed splits for %s; keeping cached splits: %s", ticker.ticker, exc)
+
+        if yahoo_data["info"].get("quoteType") == "ETF":
+            # ETF don't have cashflow, earnings, recommendations, analyst_price_targets
+            return ticker.ticker, yahoo_data
 
         data = ticker.cashflow.to_dict()
         yahoo_data["cashflow"] = scrub_for_json(data)
@@ -1321,7 +1329,7 @@ def calculate_portfolio_risk_metrics(session: Session, snapshot_date: date) -> d
             func.sum(
                 case(
                     (TransactionHistory.action == TransactionAction.DEPOSIT, TransactionHistory.total),
-                    # abs(): CSV-imported withdrawals store Total negative, API-synced ones positive.
+                    # abs(): withdrawals are stored negative and subtracted here.
                     else_=-func.abs(TransactionHistory.total),
                 )
             ).label("net_flow"),

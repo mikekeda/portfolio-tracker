@@ -55,7 +55,7 @@ def load_daily_cash_flows(session) -> dict[date, float]:
             func.sum(
                 case(
                     (TransactionHistory.action == TransactionAction.DEPOSIT, TransactionHistory.total),
-                    # abs(): CSV-imported withdrawals store Total negative, API-synced ones positive.
+                    # abs(): withdrawals are stored negative and subtracted here.
                     else_=-func.abs(TransactionHistory.total),
                 )
             ).label("net_flow"),

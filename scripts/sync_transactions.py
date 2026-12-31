@@ -423,6 +423,11 @@ def _import_orders(
             qty_abs = abs(qty or 0.0)
             total_abs = abs(float(net_value or 0.0))
 
+            if not qty_abs and not total_abs:
+                # Cancelled, rejected or expired before any share was traded.
+                stats["order_skipped"] += 1
+                continue
+
             dup = _find_semantic_duplicate(
                 session, action=action, ticker=yahoo_ticker, timestamp=ts, quantity=qty_abs, total=total_abs
             )
@@ -501,14 +506,14 @@ def _import_cash(
                 continue
 
             ts = _parse_dt(date_str)
-            total_abs = abs(item.get("amount") or 0.0)  # cash uses 'amount', not 'total'
+            total = abs(item.get("amount") or 0.0)  # cash uses 'amount', not 'total'
 
-            if action == TransactionAction.DEPOSIT and total_abs < _MIN_DEPOSIT_GBP:
+            if action == TransactionAction.DEPOSIT and total < _MIN_DEPOSIT_GBP:
                 action = TransactionAction.INTEREST
+            elif action == TransactionAction.WITHDRAWAL:
+                total = -total  # as in the CSV exports, so a plain sum is the net cash flow
 
-            dup = _find_semantic_duplicate(
-                session, action=action, ticker=None, timestamp=ts, quantity=0.0, total=total_abs
-            )
+            dup = _find_semantic_duplicate(session, action=action, ticker=None, timestamp=ts, quantity=0.0, total=total)
             if dup is not None:
                 logger.info(
                     "Semantic duplicate skipped: %s at %s matches existing id=%d (csv_id=%s)",
@@ -529,7 +534,7 @@ def _import_cash(
                     action=action,
                     quantity=0.0,
                     price=None,
-                    total=total_abs,
+                    total=total,
                     exchange_rate=None,
                     result=None,
                     fees=None,

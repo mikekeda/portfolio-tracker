@@ -9,7 +9,7 @@ import pytest
 from sqlalchemy import create_engine, select, text
 from sqlalchemy.orm import Session, sessionmaker
 
-from models import HoldingDaily, Instrument, InstrumentYahoo, PortfolioDaily, PricesDaily
+from models import HoldingDaily, Instrument, InstrumentMetricsDaily, InstrumentYahoo, PortfolioDaily, PricesDaily
 from postgres_helpers import postgres_database
 from scripts import update_data as module
 
@@ -151,7 +151,8 @@ def test_quarter_refresh_preserves_failed_module_and_updates_broker_holding(monk
 
         payload = {key: {} for key in ("cashflow", "balance_sheet", "income_stmt", "earnings",
             "recommendations", "analyst_price_targets", "splits", "quarterly_balance_sheet")}
-        payload.update(info={"quoteType": "EQUITY"}, news=[], estimates=None, insider_transactions=None,
+        payload.update(info={"quoteType": "EQUITY", "regularMarketPrice": 12}, news=[], estimates=None,
+                       insider_transactions=None,
                        # A new quarter, a restated one, and figures that are missing or empty this time.
                        quarterly_income_stmt={"2026-09-30": {"Total Revenue": 110},
                                               current: {"Total Revenue": 101}},
@@ -174,6 +175,43 @@ def test_quarter_refresh_preserves_failed_module_and_updates_broker_holding(monk
             holding = session.scalar(select(HoldingDaily))
             assert holding.quantity == 3 and holding.current_price == 12
             assert holding.date == date(2026, 9, 17)
+
+    run_in_database(check)
+
+
+@pytest.mark.parametrize("answer", [{"trailingPegRatio": None}, {"quoteType": "NONE", "symbol": "TEST"}])
+def test_an_empty_yahoo_answer_leaves_the_stored_profile_and_todays_metrics(monkeypatch, answer):
+    monkeypatch.setattr(module, "datetime", Clock)
+    profile = {"quoteType": "EQUITY", "regularMarketPrice": 12, "marketCap": 5000, "trailingPE": 20, "beta": 1.1}
+    blobs = ("cashflow", "earnings", "recommendations", "analyst_price_targets", "balance_sheet", "income_stmt",
+             "splits", "quarterly_cashflow", "quarterly_balance_sheet", "quarterly_income_stmt")  # fmt: skip
+
+    def check(engine):
+        monkeypatch.setattr(module, "_get_session_factory", lambda: sessionmaker(
+            engine, autoflush=False, expire_on_commit=False))
+        with Session(engine) as session:
+            session.add(Instrument(id=1, t212_code="TEST_US_EQ", yahoo_symbol="TEST", name="Test", currency="USD"))
+            session.flush()
+            session.add(InstrumentYahoo(instrument_id=1, info=profile, news=[], pes={},
+                                        profile_fetched_at=datetime(2026, 9, 1), **{key: {} for key in blobs}))
+            session.add(InstrumentMetricsDaily(instrument_id=1, date=date(2026, 9, 17), market_cap=5000, pe_ratio=20,
+                                               beta=1.1, institutional=0.7))
+            session.commit()
+
+        payload = {key: {} for key in blobs} | {
+            "info": answer, "news": [], "estimates": None, "insider_transactions": None}
+        monkeypatch.setattr(module, "get_yahoo_ticker_data", Mock(return_value={"TEST": payload}))
+        monkeypatch.setattr(module, "fetch_holdings", Mock(return_value={"TEST_US_EQ": {
+            "quantity": 3, "averagePrice": 10, "currentPrice": 12, "ppl": 6, "fxPpl": 0,
+        }}))
+        module.update_holdings()
+        with Session(engine) as session:
+            stored = session.get(InstrumentYahoo, 1)
+            assert stored.info == profile
+            assert stored.profile_fetched_at.date() == date(2026, 9, 17)  # waits its turn before the next try
+            metrics = session.scalar(select(InstrumentMetricsDaily))
+            assert (metrics.market_cap, metrics.pe_ratio, metrics.beta, metrics.institutional) == (5000, 20, 1.1, 0.7)
+            assert session.scalar(select(HoldingDaily)).quantity == 3
 
     run_in_database(check)
 

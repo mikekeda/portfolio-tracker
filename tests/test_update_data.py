@@ -210,6 +210,38 @@ def test_lagging_statement_drives_quarter_retry():
     assert module._oldest_statement_period({}, None, {}) is None
 
 
+@pytest.mark.parametrize(
+    "stored, latest, due",
+    [
+        (date(2026, 6, 30), date(2026, 6, 30), False),  # Yahoo has nothing newer yet
+        (date(2026, 6, 30), date(2026, 9, 26), True),
+        (date(2026, 9, 30), date(2026, 9, 5), False),  # PepsiCo's quarters end early; ours are calendar ones
+        (date(2026, 6, 30), date(2019, 12, 31), True),  # Yahoo's date stopped moving: go by our own data's age
+        (date(2026, 9, 30), date(2019, 12, 31), False),
+        (date(2026, 6, 30), None, True),
+        (None, date(2026, 9, 30), True),
+    ],
+)
+def test_statements_are_due_by_the_new_quarter_or_by_their_own_age(monkeypatch, stored, latest, due):
+    today = type("Clock", (datetime,), {"now": classmethod(lambda cls, tz=None: cls(2026, 11, 20, tzinfo=tz))})
+    monkeypatch.setattr(module, "datetime", today)
+    assert module._quarterly_due(stored, latest) is due
+
+
+@pytest.mark.parametrize(
+    "info, usable",
+    [
+        ({"trailingPegRatio": None}, False),  # what yfinance returns when Yahoo sends nothing
+        ({"quoteType": "NONE", "symbol": "HOLX", "marketCap": None}, False),
+        ({}, False),
+        ({"quoteType": "ETF", "regularMarketPrice": 63.75}, True),
+        ({"quoteType": "EQUITY", "marketCap": 23933745152}, True),  # acquired: no price any more
+    ],
+)
+def test_an_answer_without_a_price_or_a_market_cap_is_not_a_profile(info, usable):
+    assert module._has_quote(info) is usable
+
+
 def test_failed_quarterly_module_does_not_discard_other_statements(monkeypatch):
     frame = pd.DataFrame({pd.Timestamp("2026-06-30"): {"value": 1}})
     class Ticker:
@@ -263,6 +295,12 @@ def test_splits_do_not_depend_on_flaky_modules_or_block_them():
     broken_splits = _profile_ticker(splits=property(_raise(RuntimeError("history failed"))))
     _, payload = module.fetch_profile_for_ticker(broken_splits, {}, set())
     assert payload["splits"] == {} and payload["income_stmt"]
+
+
+def test_an_etf_gets_its_splits_but_no_company_figures():
+    _, payload = module.fetch_profile_for_ticker(_profile_ticker(info={"quoteType": "ETF"}), {}, set())
+    assert payload["splits"] == {"2026-09-14": 2.0}
+    assert payload["income_stmt"] == {} and payload["quarterly_income_stmt"] == {}
 
 
 def test_failed_insider_fetch_is_not_stored_as_no_activity():
