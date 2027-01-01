@@ -90,7 +90,7 @@ def test_totals_add_up_by_hand(monkeypatch):
             transaction("2026-05-10T08:00", Action.MARKET_SELL, 1.0, ticker="ACME", result=None),  # old export
             transaction("2026-05-09T09:00", Action.MARKET_BUY, 460.0, ticker="ACME", exchange_rate=1.33),
             transaction("2026-05-01T09:00", Action.INTEREST, 1.25),
-            transaction("2026-04-20T09:00", Action.WITHDRAWAL, 700.0),
+            transaction("2026-04-20T09:00", Action.WITHDRAWAL, -700.0),
             transaction("2026-04-10T09:00", Action.DEPOSIT, 6000.0),
             transaction("2026-03-10T09:00", Action.DEPOSIT, 9000.0),
             transaction("2025-06-15T09:00", Action.DIVIDEND_PROPERTY, 5.0, ticker="REIT.L"),
@@ -121,7 +121,7 @@ def isa(monkeypatch, *transactions):
 
 def test_only_this_tax_years_deposits_use_the_allowance(monkeypatch):
     # Times are stored in UTC: 22:30 on 5 April is 23:30 in London, still the old tax year.
-    deposits = [("2026-05-01T09:00", 6000.0), ("2026-04-05T22:30", 9000.0), ("2025-06-01T09:00", 500.0)]
+    deposits = [("2026-04-06T09:00", 6000.0), ("2026-04-05T22:30", 9000.0), ("2025-06-01T09:00", 500.0)]
     assert isa(monkeypatch, *[transaction(when, Action.DEPOSIT, total) for when, total in deposits]) == {
         "isa_allowance_used": 6000.0,
         "isa_allowance_total": 20000.0,
@@ -140,9 +140,20 @@ def test_a_deposit_just_after_midnight_in_london_belongs_to_the_new_tax_year(mon
     assert isa(monkeypatch, transaction("2026-04-05T23:30", Action.DEPOSIT, 6000.0))["isa_allowance_used"] == 6000
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="withdrawals do not restore a flexible ISA's allowance")
-def test_money_withdrawn_from_a_flexible_isa_can_be_paid_back_in(monkeypatch):
-    # GOV.UK's example: 10,000 in and 3,000 out leaves 13,000 of a 20,000 allowance.
-    paid_in = transaction("2026-05-01T09:00", Action.DEPOSIT, 10000.0)
-    taken_out = transaction("2026-06-01T09:00", Action.WITHDRAWAL, 3000.0)
-    assert isa(monkeypatch, taken_out, paid_in)["isa_allowance_remaining"] == 13000
+@pytest.mark.parametrize(
+    "paid_in, taken_out, withdrawn_on, used, remaining",
+    [
+        (10000.0, 3000.0, "2026-06-01", 7000, 13000),  # GOV.UK's example
+        (20000.0, 10.0, "2026-06-01", 19990, 10),
+        (20000.0, 10.0, "2026-04-06", 19990, 10),  # first day of the tax year
+        (20000.0, 10.0, "2026-04-05", 20000, 0),  # taken out in the previous tax year
+        (1000.0, 1500.0, "2026-06-01", 0, 20000),  # 500 of it is earlier years' money
+    ],
+)
+def test_money_withdrawn_from_a_flexible_isa_can_be_paid_back_in(
+    monkeypatch, paid_in, taken_out, withdrawn_on, used, remaining
+):
+    deposit = transaction("2026-05-01T09:00", Action.DEPOSIT, paid_in)
+    withdrawal = transaction(f"{withdrawn_on}T09:00", Action.WITHDRAWAL, -taken_out)
+    result = isa(monkeypatch, withdrawal, deposit)
+    assert (result["isa_allowance_used"], result["isa_allowance_remaining"]) == (used, remaining)

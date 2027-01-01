@@ -191,7 +191,7 @@ const Transactions = () => {
 
   // ── ISA allowance for the relevant tax year ───────────────────────────────
   // No year or this year: the tax year open today (6 April to 5 April), from the backend.
-  // An earlier year: the deposits of the tax year that starts in it.
+  // An earlier year: deposits less withdrawals of the tax year that starts in it.
   const isaData = useMemo(() => {
     if (!data) return null;
 
@@ -211,12 +211,12 @@ const Transactions = () => {
     const taxYear  = `${isaYear}/${String(isaYear + 1).slice(2)}`;
     let used = 0;
     for (const t of data.transactions) {
-      if (t.action === 'Deposit') {
+      if (t.action === 'Deposit' || t.action === 'Withdrawal') {
         const d = t.date.slice(0, 10);
-        if (d >= startStr && d <= endStr) used += t.total;
+        if (d >= startStr && d <= endStr) used += t.total; // withdrawals are negative
       }
     }
-    used = Math.round(used * 100) / 100;
+    used = Math.max(0, Math.round(used * 100) / 100);
     return { used, total: ISA_LIMIT, remaining: Math.max(0, Math.round((ISA_LIMIT - used) * 100) / 100), taxYear };
   }, [data, yearFilter]);
 

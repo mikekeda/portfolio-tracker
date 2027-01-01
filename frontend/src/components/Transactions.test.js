@@ -82,3 +82,23 @@ test.each([
   expect(card).toHaveTextContent(left);
   expect(card).toHaveTextContent(used);
 });
+
+test.each([
+  ['money taken out and paid back in', [['2025-04-30', 20000], ['2025-12-02', -69.01], ['2025-12-17', 69.01]], '£0 left', '£20,000 of £20,000 used'],
+  ['money taken out and not paid back', [['2025-04-30', 20000], ['2025-12-02', -10]], '£10 left', '£19,990 of £20,000 used'],
+  ['a withdrawal in the next tax year', [['2025-04-30', 20000], ['2026-04-06', -10]], '£0 left', '£20,000 of £20,000 used'],
+  ['more taken out than paid in', [['2025-04-30', 1000], ['2025-12-02', -1500]], '£20,000 left', '£0 of £20,000 used'],
+])('an earlier tax year with %s', async (_, flows, left, used) => {
+  jest.useFakeTimers('modern').setSystemTime(new Date('2027-02-01T12:00:00Z'));
+  portfolioAPI.getTransactions.mockResolvedValue({
+    years: [2027, 2026, 2025],
+    transactions: flows.map(([date, total]) => (
+      { ...dividend(date, null, total), action: total < 0 ? 'Withdrawal' : 'Deposit' })),
+    summary: FULL_2026, top_dividend_payers: [], dividends_chart: [],
+  });
+  render(<Transactions />);
+  fireEvent.change(await screen.findByRole('combobox'), { target: { value: '2025' } });
+  const card = screen.getByText('ISA Allowance 2025/26').parentElement;
+  expect(card).toHaveTextContent(left);
+  expect(card).toHaveTextContent(used);
+});

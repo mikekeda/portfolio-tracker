@@ -92,7 +92,7 @@ async def get_transactions(
 
     today = date.today()
     isa_year_start = _isa_tax_year_start(today)
-    isa_deposited = 0.0
+    isa_net_paid_in = 0.0
 
     dividends_by_month: dict[str, float] = defaultdict(float)
     dividends_by_ticker: dict[str, dict] = {}
@@ -121,7 +121,12 @@ async def get_transactions(
         elif txn.action == TransactionAction.DEPOSIT:
             total_deposited += txn.total
             if txn.timestamp.date() >= isa_year_start:
-                isa_deposited += txn.total
+                isa_net_paid_in += txn.total
+
+        elif txn.action == TransactionAction.WITHDRAWAL:
+            # Stored negative: money taken out of a flexible ISA frees its allowance again.
+            if txn.timestamp.date() >= isa_year_start:
+                isa_net_paid_in += txn.total
 
         elif txn.action == TransactionAction.INTEREST:
             total_interest += txn.total
@@ -168,6 +173,8 @@ async def get_transactions(
 
     isa_year_end = date(isa_year_start.year + 1, 4, 5)
     isa_tax_year_label = f"{isa_year_start.year}/{str(isa_year_end.year)[2:]}"
+    # Below zero, the withdrawals came out of earlier years' money.
+    isa_used = max(0.0, isa_net_paid_in)
 
     return {
         "summary": {
@@ -176,9 +183,9 @@ async def get_transactions(
             "total_fees": round(total_fees, 2),
             "total_deposited": round(total_deposited, 2),
             "total_interest": round(total_interest, 2),
-            "isa_allowance_used": round(isa_deposited, 2),
+            "isa_allowance_used": round(isa_used, 2),
             "isa_allowance_total": ISA_ANNUAL_ALLOWANCE,
-            "isa_allowance_remaining": round(max(0.0, ISA_ANNUAL_ALLOWANCE - isa_deposited), 2),
+            "isa_allowance_remaining": round(max(0.0, ISA_ANNUAL_ALLOWANCE - isa_used), 2),
             "isa_tax_year": isa_tax_year_label,
         },
         "dividends_chart": dividends_chart,
