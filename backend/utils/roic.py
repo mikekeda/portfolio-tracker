@@ -59,13 +59,18 @@ def _paired_periods(
             yield balance_sheet[bs_date], income_stmt[is_date]
 
 
+def _newest_year(balance_sheet: dict[str, Any]) -> Optional[str]:
+    """End of the newest year whose balance sheet is filled in, or None if that year is out of date."""
+    # Yahoo can list a new year weeks before its figures, or never fill it in.
+    newest = max((d for d, row in balance_sheet.items() if _invested_capital(row) is not None), default=None)
+    return newest if newest and is_current_year(newest) else None
+
+
 def _annual_pairs(
     balance_sheet: dict[str, Any], income_stmt: dict[str, Any]
 ) -> Iterator[tuple[dict[str, Any], dict[str, Any]]]:
-    """Statement pairs from the newest year whose balance sheet is filled in; none if that year is out of date."""
-    # Yahoo can list a new year weeks before its figures, or never fill it in.
-    newest = max((d for d, row in balance_sheet.items() if _invested_capital(row) is not None), default=None)
-    if newest and is_current_year(newest):
+    """Statement pairs from the newest usable year; none without one."""
+    if newest := _newest_year(balance_sheet):
         yield from _paired_periods({d: row for d, row in balance_sheet.items() if d <= newest}, income_stmt)
 
 
@@ -194,3 +199,9 @@ def get_roic(
         roic = None
 
     return roic
+
+
+def roic_year(balance_sheet: Optional[dict[str, Any]], income_stmt: Optional[dict[str, Any]]) -> Optional[str]:
+    """End of the fiscal year `get_roic` covers; None when that is an estimate from Yahoo's summary."""
+    _, is_stmt = next(_annual_pairs(balance_sheet or {}, income_stmt or {}), (None, {}))
+    return _newest_year(balance_sheet or {}) if _nopat(is_stmt) is not None else None

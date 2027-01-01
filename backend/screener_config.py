@@ -523,16 +523,16 @@ class ScreenerConfig:
                 ],
             ),
             # Insider Cluster Buying (Lakonishok-Lee).
-            # Yahoo proxies SEC Form 3/4, so coverage is effectively US-only — UK/EU
-            # holdings will simply not pass this rule (insider_buy_count_90d 0 or NULL).
+            # Yahoo covers the US, Canada and the UK, each in its own currency; other
+            # holdings simply do not pass this rule (insider_buy_count_90d 0 or NULL).
             "insider_buying": ScreenerDefinition(
                 id="insider_buying",
                 name="Insider Cluster Buying",
-                description=">= 2 distinct insiders net-bought in last 90d with net value >= $50k",
+                description=">= 2 distinct insiders net-bought in last 90d with net value >= 50k",
                 category=ScreenerCategory.FUNDAMENTALS,
                 criteria=[
                     ScreenerCriteria("insider_buy_count_90d", ">=", 2, ">= 2 distinct insider buyers in 90d"),
-                    ScreenerCriteria("insider_net_value_90d", ">=", 50_000, "Net buy >= $50k (filters token trades)"),
+                    ScreenerCriteria("insider_net_value_90d", ">=", 50_000, "Net buy >= 50k (filters token trades)"),
                 ],
                 requires_historical_data=False,
                 requires_yahoo_data=False,

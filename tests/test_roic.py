@@ -4,7 +4,7 @@ from datetime import date
 
 import pytest
 
-from backend.utils.roic import get_roic, get_roic_history
+from backend.utils.roic import get_roic, get_roic_history, roic_year
 
 
 def income(operating, pretax=None, tax=None):
@@ -148,3 +148,17 @@ def test_a_gap_between_years_still_breaks_the_three_year_record():
 def test_a_missing_middle_year_is_not_filled_with_another_years_profit():
     profits = {YEARS[0]: PROFIT_200_TAXED_20, YEARS[2]: PROFIT_200_TAXED_20}
     assert get_roic_history(dict.fromkeys(YEARS, CAPITAL_1000), profits) == []
+
+
+def test_the_year_shown_is_the_one_roic_covers():
+    # Broadcom in December 2026: Yahoo lists the new year before its balance sheet.
+    sheets = {"2025-10-31": CAPITAL_1000, "2024-10-31": CAPITAL_1000, "2026-10-31": {}}
+    profits = dict.fromkeys(("2026-10-31", "2025-10-31", "2024-10-31"), PROFIT_200_TAXED_20)
+    assert roic_year(sheets, profits) == "2025-10-31"
+    assert roic_year(sheets | {"2026-10-31": CAPITAL_1000}, profits) == "2026-10-31"
+
+
+def test_an_estimate_has_no_year():
+    assert roic_year({"2025-12-31": CAPITAL_1000}, {"2025-12-31": {"Tax Provision": 5}}) is None
+    assert roic_year({"2025-12-31": CAPITAL_1000}, {}) is None
+    assert roic_year(None, None) is None

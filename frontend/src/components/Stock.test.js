@@ -133,6 +133,31 @@ test('the F-Score tile leaves out checks without data', async () => {
   expect(await screen.findByText('2/2')).toHaveClass('positive');
 });
 
+test('the ROIC tile names its fiscal year, unless it is an estimate', async () => {
+  const data = payload(true);
+  data.fundamentals.roic = 14.3;
+  data.fundamentals.roicYear = '2025-10-31';
+  portfolioAPI.getInstrument.mockResolvedValue(data);
+  const { unmount } = render(<Stock />);
+  expect((await screen.findByText('ROIC FY2025')).closest('.kpi')).toHaveAttribute(
+    'title', expect.stringContaining('for the fiscal year to Oct 31'));
+  unmount();
+  data.fundamentals.roicYear = null;
+  render(<Stock />);
+  expect(await screen.findByText('ROIC')).toBeInTheDocument();
+});
+
+test.each([['CAD', '-CA$1.5M'], ['GBX', '-£1.5M'], ['USD', '-$1.5M']])(
+  'insider trades are shown in the currency of the stock: %s', async (currency, net) => {
+    const data = payload(true);
+    data.instrument.currency = currency;
+    Object.assign(data, { insider_buy_count_90d: 0, insider_sell_count_90d: 2, insider_net_value_90d: -1_461_552 });
+    portfolioAPI.getInstrument.mockResolvedValue(data);
+    render(<Stock />);
+    expect((await screen.findByText('0B / 2S')).closest('.kpi')).toHaveAttribute(
+      'title', expect.stringContaining(`Net value: ${net}`));
+  });
+
 const showOn = (now, isEstimate) => {
   jest.useFakeTimers('modern').setSystemTime(new Date(now));
   const data = payload(true);

@@ -1166,12 +1166,12 @@ const Stock = () => {
         return v.toFixed(0);
       };
       const sign = n >= 0 ? '+' : '-';
-      const netLabel = `${sign}$${formatK(Math.abs(n))}`;
+      const netLabel = `${sign}${nativePrice(0, i.currency).symbol}${formatK(Math.abs(n))}`;
       return [{
         label: 'Insiders 90d',
         value: `${b}B / ${s}S`,
         className: b >= 2 && n > 0 ? 'positive' : (s >= 3 && n < 0 ? 'negative' : ''),
-        tooltip: `Insider trades (last 90d): ${b} buyer(s), ${s} seller(s)\nNet value: ${netLabel}\nSource: yfinance / SEC Form 4 (US tickers only)`,
+        tooltip: `Insider trades (last 90d): ${b} buyer(s), ${s} seller(s)\nNet value: ${netLabel}\nSource: Yahoo Finance (US, Canada and UK stocks)`,
       }];
     })(),
     ...(() => {
@@ -1328,10 +1328,10 @@ const Stock = () => {
 
   const quality = [
     {
-      label: 'ROIC',
+      label: f.roic != null && f.roicYear ? `ROIC FY${f.roicYear.slice(0, 4)}` : 'ROIC',
       value: f.roic != null ? `${f.roic.toFixed(1)}%` : '-',
       className: f.roic != null ? (f.roic > 20 ? 'positive' : f.roic < 10 ? 'negative' : '') : '',
-      tooltip: lookThrough('Return on Invested Capital (NOPAT / invested capital) · Green > 20%, Red < 10% · Primary quality gate — leverage-neutral, unlike ROE', ['roic'], true),
+      tooltip: lookThrough(`Return on Invested Capital (NOPAT / invested capital)${f.roicYear ? ` for the fiscal year to ${formatDate(f.roicYear)}` : ''} · Green > 20%, Red < 10% · Primary quality gate — leverage-neutral, unlike ROE`, ['roic'], true),
     },
     {
       label: 'ROE',
@@ -1352,7 +1352,7 @@ const Stock = () => {
       className: f.operatingMargins != null
         ? (f.operatingMargins > 0.25 ? 'positive' : f.operatingMargins < 0.05 ? 'negative' : '')
         : '',
-      tooltip: lookThrough('Operating income / revenue · Green > 25%, Red < 5%', ['operating_margin'], false),
+      tooltip: lookThrough('Operating income / revenue over twelve months · Green > 25%, Red < 5%', ['operating_margin'], false),
     },
     {
       label: 'Net Margin',
@@ -1623,7 +1623,7 @@ const Stock = () => {
           <div className="panel">
             <h3>ROIC (SEC as-restated)</h3>
             <p className="text-muted" style={{ fontSize: '0.85rem', marginTop: 0 }}>
-              Fiscal-year ROIC from SEC companyfacts. Holdings table still uses Yahoo; the marker is Yahoo&apos;s latest ROIC for comparison — not spliced into the series.
+              Fiscal-year ROIC from SEC companyfacts. Holdings table still uses Yahoo; the marker is Yahoo&apos;s latest fiscal year for comparison — not spliced into the series.
             </p>
             <ResponsiveContainer width="100%" height={260}>
               <LineChart data={secRoicTrend}>
@@ -1643,7 +1643,7 @@ const Stock = () => {
                     y={yahooRoicMarker.roic}
                     stroke="#16a34a"
                     strokeDasharray="4 3"
-                    label={{ value: `Yahoo ${yahooRoicMarker.roic.toFixed(1)}%`, position: 'insideTopRight', fill: '#16a34a', fontSize: 12 }}
+                    label={{ value: `Yahoo ${yahooRoicMarker.period_end ? `FY${yahooRoicMarker.period_end.slice(0, 4)} ` : ''}${yahooRoicMarker.roic.toFixed(1)}%`, position: 'insideTopRight', fill: '#16a34a', fontSize: 12 }}
                   />
                 )}
               </LineChart>

@@ -15,9 +15,9 @@ from backend.utils.fcf import trailing_fcf
 from backend.utils.form13f import _get_form13f_for_instruments, estimated_holder_flow
 from backend.utils.pe_history import basis_matches, harmonic_mean_pe, pe_series, trailing_points
 from backend.utils.piotroski import get_piotroski_f_score
-from backend.utils.statement_trends import newer_quarter
+from backend.utils.statement_trends import newer_quarter, operating_margin
 from backend.utils.valuation import net_margin, peg_ratio, valuation_metrics
-from backend.utils.roic import get_roic
+from backend.utils.roic import get_roic, roic_year
 from backend.views._etf_overlay import apply_derived_to_instrument, fund_derived_metrics
 from backend.views._shared import closes_in, get_rates
 from config import BENCHES, PRICE_FIELD, TIMEZONE
@@ -301,6 +301,11 @@ async def get_instrument(
         else None
     )
     currency_rates = await get_rates(session)
+    op_margin = (
+        operating_margin(yd, instrument.yahoo.quarterly_income_stmt, instrument.yahoo.income_stmt)
+        if instrument.yahoo
+        else None
+    )
     fundamentals = {
         **valuation_metrics(instrument.yahoo_symbol, yd, currency_rates, fcf),
         "peRatio": yd.get("trailingPE"),
@@ -325,13 +330,16 @@ async def get_instrument(
         "fiftyTwoWeekLow": yd.get("fiftyTwoWeekLow"),
         "currentPrice": yd.get("currentPrice") or yd.get("regularMarketPrice"),
         "grossMargins": yd.get("grossMargins"),
-        "operatingMargins": yd.get("operatingMargins"),
+        "operatingMargins": op_margin / 100 if op_margin is not None else None,
         # earningsTimestamp stays on the last results until the company confirms the next date.
         "nextEarningsDate": yd.get("earningsTimestampStart"),
         "nextEarningsDateIsEstimate": bool(yd.get("isEarningsDateEstimate")),
         "_rawCurrency": yd.get("financialCurrency"),
         # Percent, statement-based with info-proxy fallback (same as Holdings)
         "roic": get_roic(yd, instrument.yahoo.balance_sheet, instrument.yahoo.income_stmt)
+        if instrument.yahoo
+        else None,
+        "roicYear": roic_year(instrument.yahoo.balance_sheet, instrument.yahoo.income_stmt)
         if instrument.yahoo
         else None,
     }
@@ -533,7 +541,7 @@ async def get_instrument(
         yahoo_roic = fundamentals.get("roic")
         if yahoo_roic is not None:
             roic_yahoo_marker = {
-                "period_end": roic_sec_history[-1]["period_end"],
+                "period_end": fundamentals["roicYear"],
                 "roic": round(float(yahoo_roic), 2),
                 "source": "yahoo",
             }

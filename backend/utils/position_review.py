@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 from backend.schemas.instrument_thesis import InstrumentThesisSchema
 from backend.utils.llm_json import strip_nuls, undo_double_escapes
 from backend.utils.pe_history import MIN_PE_SAMPLE, harmonic_mean_pe, pe_series
+from backend.utils.valuation import market_cap_currency
 from config import GEMINI_API_KEY, TIMEZONE, logger
 from models import EarningsReport, Instrument, MarketMetricsDaily
 
@@ -337,9 +338,6 @@ def build_context(
         reverse=True,
     )
 
-    operating_margin = info.get("operatingMargins")
-    operating_margin_pct = operating_margin * 100 if operating_margin is not None else None
-
     gross_margin = info.get("grossMargins")
     gross_margin_pct = gross_margin * 100 if gross_margin is not None else None
 
@@ -364,7 +362,7 @@ def build_context(
         },
         "fundamentals": {
             "roic_pct": holding.get("roic"),
-            "operating_margin_pct": operating_margin_pct,
+            "operating_margin_pct": holding.get("operating_margin"),
             "profit_margin_pct": holding.get("profit_margins"),
             "gross_margin_pct": gross_margin_pct,
             "revenue_growth_yoy_pct": holding.get("revenue_growth"),
@@ -405,7 +403,8 @@ def build_context(
             "form13f_score": holding.get("form13f_score"),
             "insider_buy_count_90d": holding.get("insider_buy_count_90d"),
             "insider_sell_count_90d": holding.get("insider_sell_count_90d"),
-            "insider_net_value_90d_usd": holding.get("insider_net_value_90d"),
+            "insider_net_value_90d": holding.get("insider_net_value_90d"),
+            "insider_net_value_currency": market_cap_currency(info),
             "institutional_ownership_pct": holding.get("institutional_ownership"),
             "short_percent_of_float": holding.get("short_percent_of_float"),
         },
@@ -434,7 +433,7 @@ def _round_floats(obj: Any, decimals: int = 2) -> Any:
 
 # Bump to force portfolio-wide review regeneration on the next run (busts every
 # stored inputs_hash) after schema or prompt changes that alter the payload.
-_CONTEXT_VERSION = 5
+_CONTEXT_VERSION = 6
 
 
 def _slow_inputs(ctx: dict) -> dict:

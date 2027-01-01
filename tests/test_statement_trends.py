@@ -22,6 +22,7 @@ from backend.utils.statement_trends import (
     eps_revision_ratio,
     gross_margin_trend,
     newer_quarter,
+    operating_margin,
     operating_margin_trend,
     operating_margin_ttm,
     revenue_growth_yoy_avg,
@@ -65,7 +66,8 @@ def test_operating_margin_is_unknown_without_four_quarters_in_a_row():
     for missing in ("2026-06-30", "2026-03-31"):
         assert operating_margin_ttm({quarter: row for quarter, row in UBER.items() if quarter != missing}) is None
     partial = {"Total Revenue": 14191, "EBIT": 5000}  # EBIT holds gains on investments, so it is no substitute
-    for unusable in (partial, {"Operating Income": 1890}, {"Total Revenue": 0, "Operating Income": -5}):
+    negative = {"Total Revenue": -1871, "Operating Income": -652}  # DuPont's December quarter
+    for unusable in (partial, negative, {"Operating Income": 1890}, {"Total Revenue": 0, "Operating Income": -5}):
         assert operating_margin_ttm({**UBER, "2026-06-30": unusable}) is None
     assert operating_margin_ttm(None) is None
 
@@ -74,6 +76,52 @@ def test_a_new_quarter_without_figures_does_not_hide_the_margin():
     # NVDA's October quarter still had 6 of 42 values six weeks after its results.
     partial = {"Total Revenue": 14766, "Operating Income": None}
     assert round(operating_margin_ttm({**UBER, "2026-09-30": partial}), 1) == 12.1  # 6,700 of 55,227
+
+
+def quarters(*figures):
+    """Operating income and revenue of the four quarters to September 2026, newest first."""
+    ends = ("2026-09-30", "2026-06-30", "2026-03-31", "2025-12-31")
+    return {end: {"Operating Income": op, "Total Revenue": revenue} for end, (op, revenue) in zip(ends, figures)}
+
+
+# As stored on 31 December 2026: Novo and Saab in millions, Diamondback in round figures.
+NOVO = quarters((23_011, 79_195), (27_061, 78_488), (59_618, 96_823), (31_736, 79_144))
+SAAB = quarters((1_929, 20_553), (2_786, 25_453), (1_909, 19_164), (3_258, 27_697))
+
+
+def test_the_lower_operating_margin_counts():
+    for yahoo, statements, expected in (
+        (0.508, NOVO, 42.4),  # Yahoo adds an impairment back; 141,426 of 333,650
+        (0.0, SAAB, 10.6),  # Yahoo has no figure; 9,882 of 92,867
+        (0.139, quarters(*[(396, 1_000)] * 4), 13.9),  # Diamondback's statements leave its write-downs out
+        (0.37, {}, 37.0),  # banks have no operating income in the statements
+    ):
+        assert round(operating_margin({"operatingMargins": yahoo, **SEPTEMBER}, statements, None), 1) == expected
+    for nothing in (0.0, None):
+        assert operating_margin({"operatingMargins": nothing}, None, None) is None
+
+
+def test_yahoos_margin_counts_alone_only_for_a_newer_quarter():
+    # Yahoo dates Revvity's quarter 4 October in one place and 30 September in the other.
+    for days, expected in ((4, 42.4), (82, 50.8)):
+        info = {"operatingMargins": 0.508, "mostRecentQuarter": SEPTEMBER["mostRecentQuarter"] + days * 86_400}
+        assert round(operating_margin(info, NOVO, None), 1) == expected
+        # The new quarter is often listed before its figures.
+        listed = {**NOVO, "2026-12-21": {"Operating Income": None, "Total Revenue": None}}
+        assert round(operating_margin(info, listed, None), 1) == expected
+
+
+def test_the_fiscal_year_stands_in_without_four_quarters():
+    # Eutelsat lost 220.2 of 1,235.9 million in the year to June 2026.
+    year = {"2026-06-30": {"Operating Income": -220.2, "Total Revenue": 1_235.9}}
+    june = SEPTEMBER["mostRecentQuarter"] - 92 * 86_400
+    for quarter, expected in ((june, -17.8), (SEPTEMBER["mostRecentQuarter"], -5.3)):
+        info = {"operatingMargins": -0.053, "mostRecentQuarter": quarter}
+        assert round(operating_margin(info, {}, year), 1) == expected
+    assert round(operating_margin(SEPTEMBER, None, year), 1) == -17.8
+    # Summit has had no revenue since 2022.
+    old = {"2022-12-31": {"Operating Income": -63.6, "Total Revenue": 0.705}}
+    assert operating_margin(SEPTEMBER, None, old) is None
 
 
 def income(revenue, gross, operating, pretax=None, tax=None):

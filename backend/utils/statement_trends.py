@@ -7,10 +7,10 @@ the only place a direction is measured.
 Pure stdlib — keep it importable without the venv so `tests/` can cover it.
 """
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional
 
-from backend.utils.fcf import latest_four_quarters
+from backend.utils.fcf import is_current_year, latest_four_quarters
 
 QUARTERS_PER_YEAR = 4
 # Trends are measured as newest-minus-oldest over four quarters rather than an
@@ -19,6 +19,8 @@ TREND_QUARTERS = 4
 # Below two YoY pairs the average is just one comparison, which `revenue_growth`
 # already carries.
 MIN_YOY_PAIRS = 2
+# Yahoo can date a quarter some days later in `info` than in the statements; the next one is 82 or more later.
+SAME_QUARTER = timedelta(days=45)
 
 
 def most_recent_quarter(info: dict[str, Any]) -> Optional[date]:
@@ -93,21 +95,49 @@ def operating_margin_trend(quarterly_income_stmt: Optional[dict[str, Any]]) -> O
     return trend(margin_series(quarterly_income_stmt, ("Operating Income", "EBIT")))
 
 
+def _operating_rows(income_stmt: Optional[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Periods with both operating income and revenue."""
+    # Yahoo lists a new quarter weeks before its operating income. Not EBIT: that includes investment gains.
+    return {
+        period: row
+        for period, row in (income_stmt or {}).items()
+        if row.get("Operating Income") is not None and (row.get("Total Revenue") or 0) > 0
+    }
+
+
 def operating_margin_ttm(quarterly_income_stmt: Optional[dict[str, Any]]) -> Optional[float]:
     """Operating income as a percentage of revenue over the last four quarters with figures.
 
     None when those aren't four quarters in a row.
     """
-    # Yahoo lists a new quarter weeks before its operating income. Not EBIT: that includes investment gains.
-    rows = {
-        quarter: row
-        for quarter, row in (quarterly_income_stmt or {}).items()
-        if row.get("Operating Income") is not None and row.get("Total Revenue")
-    }
+    rows = _operating_rows(quarterly_income_stmt)
     quarters = latest_four_quarters(rows)
     if not quarters:
         return None
     return sum(rows[q]["Operating Income"] for q in quarters) / sum(rows[q]["Total Revenue"] for q in quarters) * 100.0
+
+
+def operating_margin(
+    info: dict[str, Any],
+    quarterly_income_stmt: Optional[dict[str, Any]],
+    income_stmt: Optional[dict[str, Any]],
+) -> Optional[float]:
+    """Operating margin in percent over the last twelve months: the lower of Yahoo's own figure and the statements.
+
+    Without four quarters the fiscal year stands in. Yahoo's counts alone while it covers a newer quarter.
+    """
+    rows, margin = _operating_rows(quarterly_income_stmt), operating_margin_ttm(quarterly_income_stmt)
+    if margin is None:
+        rows = _operating_rows(income_stmt)
+        margin = _margin(rows[max(rows)], ("Operating Income",)) if rows else None
+    yahoo = info.get("operatingMargins")
+    # Yahoo sends 0 when it has no figure.
+    if not yahoo:
+        return margin if rows and is_current_year(max(rows)) else None
+    if margin is None or newer_quarter(info, date.fromisoformat(max(rows)) + SAME_QUARTER):
+        return yahoo * 100.0
+    # Either can leave out charges or part of the revenue; the lower one flatters least.
+    return min(yahoo * 100.0, margin)
 
 
 def revenue_growth_yoy_avg(quarterly_income_stmt: Optional[dict[str, Any]]) -> Optional[float]:

@@ -11,7 +11,7 @@ from backend.utils.dcf import _compute_dcf_full
 from backend.views import chart as chart_view
 from backend.views import instrument as detail_view
 from backend.views import portfolio as holdings_view
-from models import EarningsReport, FeaturesDaily, HoldingDaily, Instrument, InstrumentYahoo
+from models import EarningsReport, FeaturesDaily, HoldingDaily, Instrument, InstrumentYahoo, SecCompanyFacts
 from postgres_helpers import postgres_database
 from scripts.update_features import _row_from_holding
 
@@ -51,7 +51,7 @@ def test_shared_valuation_reaches_detail_holdings_and_features(monkeypatch):
                               "isEarningsDateEstimate": symbol == "ASML",
                               # ASML's sales doubled to 500, with a loss of 2,000: four times as much. PBR's is unknown.
                               "profitMargins": 0.0, "netIncomeToCommon": -2000 if symbol == "ASML" else None,
-                              "revenueGrowth": 1.0},
+                              "revenueGrowth": 1.0, "operatingMargins": 0.2 if symbol == "ASML" else 0.0},
                         # The price of 10 is 20 times last year's EPS, and 20% yearly growth makes that a PEG of 1
                         estimates={"earnings_estimate": {
                             "0y": {"yearAgoEps": 0.5, "avg": 0.6, "currency": "USD"},
@@ -62,12 +62,19 @@ def test_shared_valuation_reaches_detail_holdings_and_features(monkeypatch):
                             (recent - timedelta(days=1)).isoformat(): {"stock_price": None, "ttm_eps": None, "pe_ratio": 99.0},
                         },
                         cashflow={"2025-12-31": {"Free Cash Flow": 100}},
-                        income_stmt={"2025-12-31": {"Total Revenue": 500, "Net Income": 50},
+                        income_stmt={"2025-12-31": {"Total Revenue": 500, "Net Income": 50, "Operating Income": 100},
                                      "2024-12-31": {"Net Income": 40}},
-                        balance_sheet=dict.fromkeys(("2025-12-31", "2024-12-31"), {"Total Assets": 1000}),
+                        # Over twelve months 15%, below Yahoo's 20%; PBR has only its year, 100 of 500.
+                        quarterly_income_stmt=dict.fromkeys(
+                            ("2026-09-30", "2026-06-30", "2026-03-31", "2025-12-31") if symbol == "ASML" else (),
+                            {"Operating Income": 15, "Total Revenue": 100}),
+                        balance_sheet=dict.fromkeys(("2025-12-31", "2024-12-31"), {"Total Assets": 1000, "Current Liabilities": 250}),
                         **{key: {} for key in ("earnings", "recommendations", "analyst_price_targets", "splits")},
                         news=[], updated_at=datetime(2026, 10, 12),
                     ))
+                    # 75 after tax on 750 of capital; the filings already have a newer year.
+                    session.add(SecCompanyFacts(instrument_id=id_, cik=str(id_), facts={},
+                                                roic_as_restated=[{"period_end": "2026-11-01", "roic": 31.4}]))
                     for day in [date(2026, 3, 31)] + [date(2026, 9, 30)] * (symbol == "PBR"):
                         session.add(EarningsReport(instrument_id=id_, date=day, summary="", created_at=datetime(2026, 5, 7),
                                                    updated_at=datetime(2026, 5, 7),
@@ -90,6 +97,11 @@ def test_shared_valuation_reaches_detail_holdings_and_features(monkeypatch):
                     assert detail["pe_history"] == {recent.isoformat(): 40.0}
                     # Since then the price halved to 10. PBR still earns 0.5 a share; ASML's P/E of 3 means 3.33.
                     assert detail["pe_basis_matches"] is holding["pe_basis_matches"] is (symbol == "PBR")
+                    op_margin = 15 if symbol == "ASML" else 20
+                    assert detail["fundamentals"]["operatingMargins"] == op_margin / 100
+                    assert holding["operating_margin"] == op_margin
+                    assert detail["fundamentals"]["roicYear"] == "2025-12-31"
+                    assert detail["roic_yahoo_marker"] == {"period_end": "2025-12-31", "roic": 10, "source": "yahoo"}
                     margin, margin_pct, rule_of_40 = (-4, -400, 100 - 400) if symbol == "ASML" else (None, None, None)
                     assert detail["fundamentals"]["profitMargins"] == margin
                     assert (holding["profit_margins"], holding["rule_of_40_score"]) == (margin_pct, rule_of_40)

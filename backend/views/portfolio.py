@@ -33,6 +33,7 @@ from backend.utils.statement_trends import (
     eps_revision_ratio,
     gross_margin_trend,
     newer_quarter,
+    operating_margin,
     operating_margin_trend,
     operating_margin_ttm,
     revenue_growth_yoy_avg,
@@ -521,9 +522,7 @@ async def build_portfolio(session: AsyncSession, show_all: bool = False) -> dict
                 "peg_ratio": peg_ratio(info, yh.estimates if yh else None, currency_rates),
                 "profit_margins": margin * 100.0 if margin is not None else None,
                 "gross_margin": info["grossMargins"] * 100.0 if info.get("grossMargins") is not None else None,
-                "operating_margin": info["operatingMargins"] * 100.0
-                if info.get("operatingMargins") is not None
-                else None,
+                "operating_margin": operating_margin(info, quarterly_income_stmt, yh.income_stmt if yh else None),
                 "revenue_growth": info["revenueGrowth"] * 100.0 if info.get("revenueGrowth") is not None else None,
                 "total_revenue": valuation["totalRevenue"],
                 "return_on_assets": info["returnOnAssets"] * 100.0 if info.get("returnOnAssets") is not None else None,
