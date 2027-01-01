@@ -143,15 +143,11 @@ def _accession_documents(cik: str, accession: str, primary_doc: str) -> list[str
     A 6-K's ``primaryDocument`` is often a one-page cover sheet furnishing the
     results as an EX-99 exhibit (SNY 2026-06-30: 8 KB cover, 20 KB exhibit), so
     the substance is missed by fetching it alone. SEC's XBRL viewer fragments are
-    excluded. Falls back to the primary document when the index is unreadable.
+    excluded. Raises when the filing's index can't be read.
     """
-    try:
-        response = requests.get(SEC_INDEX_URL.format(cik=cik, accession=accession), headers=HEADERS, timeout=30)
-        response.raise_for_status()
-        items = response.json()["directory"]["item"]
-    except (requests.RequestException, KeyError, ValueError) as e:
-        logger.warning("Filing index unreadable for %s/%s (%s) — using the primary document", cik, accession, e)
-        return [primary_doc]
+    response = requests.get(SEC_INDEX_URL.format(cik=cik, accession=accession), headers=HEADERS, timeout=30)
+    response.raise_for_status()
+    items = response.json()["directory"]["item"]
 
     documents = [
         (item["name"], int(item["size"] or 0))

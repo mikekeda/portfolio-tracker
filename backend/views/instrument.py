@@ -10,6 +10,7 @@ from backend.agent.rules_strategy import RulesStrategy
 from backend.agent.types import is_fund
 from backend.app import get_db_session
 from backend.utils.dcf import get_dcf_analyses, get_effective_betas
+from backend.utils.earnings_dates import announcement_date
 from backend.utils.etf_aggregates import MIN_COVERAGE
 from backend.utils.fcf import trailing_fcf
 from backend.utils.form13f import _get_form13f_for_instruments, estimated_holder_flow
@@ -128,8 +129,7 @@ async def _build_etf_holdings(instrument, session: AsyncSession) -> dict | None:
 async def _build_earnings_reports(instrument, yh, session: AsyncSession) -> list[dict]:
     """
     Build the earnings_reports list for the instrument response.
-    For each report, finds the Yahoo announcement date (the date in InstrumentYahoo.earnings
-    that falls 0–90 days after the SEC period-end date) and the closing price on that date.
+    For each report, finds the day its results came out and the closing price on that day.
     """
     reports = sorted(instrument.earnings_reports, key=lambda x: x.date, reverse=True)
     if not reports:
@@ -138,30 +138,7 @@ async def _build_earnings_reports(instrument, yh, session: AsyncSession) -> list
     yh_earnings: dict = (yh.earnings or {}) if yh else {}
     symbol = instrument.yahoo_symbol
 
-    # Parse Yahoo earnings dates once
-    yahoo_dates: list[date] = []
-    for date_str in yh_earnings:
-        try:
-            yahoo_dates.append(date.fromisoformat(date_str[:10]))
-        except (ValueError, TypeError):
-            pass
-    yahoo_dates.sort()
-
-    # Collect all announcement dates we'll need prices for
-    announcement_dates: list[date] = []
-    for report in reports:
-        # PR rows carry the explicit release date in metrics["release_date"]
-        if report.metrics.get("report_type") == "PR":
-            announcement_dates.append(date.fromisoformat(report.metrics["release_date"]))
-            continue
-        best: date | None = None
-        best_delta = float("inf")
-        for yd in yahoo_dates:
-            delta = (yd - report.date).days
-            if 0 <= delta <= 90 and delta < best_delta:
-                best_delta = delta
-                best = yd
-        announcement_dates.append(best)
+    announcement_dates = [announcement_date(report.date, report.metrics, yh_earnings) for report in reports]
 
     # Bulk price lookup for all needed dates (+ buffer for non-trading days)
     dates_to_fetch = {d for d in announcement_dates if d is not None}

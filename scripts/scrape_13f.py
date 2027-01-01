@@ -24,7 +24,7 @@ from typing import NotRequired, Optional, TypedDict
 
 import requests
 from lxml import etree
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
 from config import SEC_USER_AGENT, logger
@@ -823,6 +823,19 @@ def _build_cusip_to_instrument_map(session: Session) -> dict[str, int]:
     return mapping
 
 
+def _link_stored_holdings(session: Session, cusip_to_instrument: dict[str, int]) -> None:
+    """Link stored holdings that had no instrument to one added since."""
+    # Without this an earlier quarter stays unlinked, and every holder of a new stock looks like a new buyer.
+    unlinked = session.scalars(select(Form13FHolding.cusip).where(Form13FHolding.instrument_id.is_(None)).distinct())
+    for cusip in sorted(set(unlinked) & cusip_to_instrument.keys()):
+        linked = session.execute(
+            update(Form13FHolding)
+            .where(Form13FHolding.cusip == cusip, Form13FHolding.instrument_id.is_(None))
+            .values(instrument_id=cusip_to_instrument[cusip])
+        ).rowcount
+        logger.info("Linked %d stored holdings of CUSIP %s to instrument %d", linked, cusip, cusip_to_instrument[cusip])
+
+
 def _save_to_db(session: Session, results: list[ScrapedFiling]) -> None:
     """Saves scraped 13F data to database."""
     cusip_to_instrument = _build_cusip_to_instrument_map(session)
@@ -918,6 +931,8 @@ def _save_to_db(session: Session, results: list[ScrapedFiling]) -> None:
                 shares=h["shares"],
             )
             session.add(holding)
+
+    _link_stored_holdings(session, cusip_to_instrument)
 
     logger.info("Matched %d holdings to instruments via CUSIP", matched_count)
     if unmatched_agg:

@@ -291,6 +291,12 @@ const formatDate = (dateString) => {
   });
 };
 
+/** A report's period and announcement days; UK reports are stored under the announcement and name no period. */
+const reportDates = (report, periodLabel, format = (day) => day) => [
+  report.date !== report.announcement_date && `${periodLabel} ${format(report.date)}`,
+  report.announcement_date && `Announced ${format(report.announcement_date)}`,
+].filter(Boolean).join(' · ');
+
 const formatDateShort = (dateString) => {
   if (!dateString) return '';
   const d = new Date(dateString + 'T12:00:00');
@@ -2335,6 +2341,7 @@ const Stock = () => {
             if (!report.price_at_announcement || !f.currentPrice) return null;
             return ((f.currentPrice - report.price_at_announcement) / report.price_at_announcement) * 100;
           })();
+          const priceThen = nativePrice(report.price_at_announcement, i.currency);
 
           const metricCards = [
             consensus.eps_beat_pct != null && {
@@ -2369,16 +2376,12 @@ const Stock = () => {
               label: 'Since Earnings',
               badge: `${sinceEarningsPct >= 0 ? '+' : ''}${sinceEarningsPct.toFixed(1)}%`,
               type: sinceEarningsPct >= 0 ? 'beat' : 'miss',
-              sub: report.announcement_date
-                ? `from $${report.price_at_announcement.toFixed(2)} on ${new Date(report.announcement_date + 'T00:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`
-                : `from $${report.price_at_announcement.toFixed(2)}`,
+              sub: `from ${priceThen.symbol}${priceThen.value.toFixed(2)} on ${new Date(report.announcement_date + 'T00:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`,
             },
           ].filter(Boolean);
 
           const shortDate = (day) =>
             new Date(day + 'T00:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
-          const periodFmt = shortDate(report.date);
-          const announcedFmt = report.announcement_date ? shortDate(report.announcement_date) : null;
           const pendingFmt = pendingEarningsDate ? shortDate(pendingEarningsDate) : null;
 
           return (
@@ -2387,8 +2390,7 @@ const Stock = () => {
                 <div>
                   <h3>{inactive ? 'Historical Earnings Reports' : 'Earnings Reports'}</h3>
                   <p className="earnings-panel-dates">
-                    Period ends {periodFmt}
-                    {announcedFmt && <> · Announced {announcedFmt}</>}
+                    {reportDates(report, 'Period ends', shortDate)}
                   </p>
                 </div>
                 {report.metrics?.source_url ? (
@@ -2433,7 +2435,7 @@ const Stock = () => {
                         key={r.id}
                         className={`earnings-tab${idx === activeReportIdx ? ' active' : ''}`}
                         onClick={() => setActiveReportIdx(idx)}
-                        title={`Period ending ${r.date}${r.announcement_date ? ` · Announced ${r.announcement_date}` : ''}`}
+                        title={reportDates(r, 'Period ending')}
                       >
                         {label}
                       </button>

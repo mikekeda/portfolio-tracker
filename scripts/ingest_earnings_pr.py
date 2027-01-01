@@ -27,6 +27,7 @@ deletes the PR row at the same ``(instrument_id, period_end)`` and inserts the
 """
 
 import argparse
+import hashlib
 from datetime import date
 from pathlib import Path
 from urllib.parse import urlparse
@@ -67,6 +68,11 @@ def _fetch(url: str) -> tuple[bytes, str]:
     )
     resp.raise_for_status()
     return resp.content, resp.headers.get("Content-Type", "")
+
+
+def _cache_stem(url: str, release_date: date) -> str:
+    """Cache file name, without its extension, for the release at ``url``."""
+    return f"{release_date.isoformat()}_PR_{hashlib.sha256(url.encode()).hexdigest()[:8]}"
 
 
 def _download(url: str, cache_dir: Path, stem: str) -> tuple[bytes, str]:
@@ -151,9 +157,8 @@ def ingest(
             existing_pr = existing
 
         cache_dir = DATA_DIR / ticker
-        stem = f"{release_date.isoformat()}_PR"
         try:
-            content, kind = _download(url, cache_dir, stem)
+            content, kind = _download(url, cache_dir, _cache_stem(url, release_date))
         except (RequestException, ValueError) as e:
             logger.error("Download failed for %s (%s): %s", ticker, url, e)
             return
@@ -196,7 +201,7 @@ def ingest(
         summary = result["summary"]
         metrics = {k: v for k, v in result.items() if k != "summary"}
         metrics["report_type"] = PR_REPORT_TYPE
-        # Stored explicitly so _build_earnings_reports doesn't need a Yahoo-match.
+        # Stored explicitly so announcement_date() doesn't need a Yahoo-match.
         metrics["release_date"] = release_date.isoformat()
         metrics["source_url"] = url
 

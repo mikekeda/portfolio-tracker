@@ -182,3 +182,22 @@ test('results from last night are not the next earnings', async () => {
   await screen.findByRole('heading', { name: 'Valuation Multiples' });
   expect(screen.queryByText('Earnings', { exact: true })).not.toBeInTheDocument();
 });
+
+test.each([
+  ['a UK stock, stored under the day of the announcement', 'GBX', '2026-11-12', '2026-11-12', 1100, 1210,
+    'from £11.00 on Nov 12', 'Announced Nov 12, 2026', 'Announced 2026-11-12'],
+  ['a stock in euros, stored under the end of the quarter', 'EUR', '2026-09-30', '2026-11-05', 80, 88,
+    'from €80.00 on Nov 5', 'Period ends Sep 30, 2026 · Announced Nov 5, 2026', 'Period ending 2026-09-30 · Announced 2026-11-05'],
+])('the change since results names the right price and day for %s', async (_, currency, date, announced, then, now, from, dates, hover) => {
+  const data = payload(true);
+  data.instrument.currency = currency;
+  data.fundamentals.currentPrice = now;
+  const report = { id: 1, date, announcement_date: announced, price_at_announcement: then, summary: 'Results', metrics: {} };
+  data.earnings_reports = [report, { ...report, id: 2 }];
+  portfolioAPI.getInstrument.mockResolvedValue(data);
+  const { container } = render(<Stock />);
+  expect(await screen.findByText(from)).toBeInTheDocument();
+  expect(screen.getByText('+10.0%')).toBeInTheDocument();
+  expect(container.querySelector('.earnings-panel-dates').textContent).toBe(dates);
+  expect(container.querySelector('.earnings-tab')).toHaveAttribute('title', hover);
+});

@@ -11,6 +11,7 @@ from sqlalchemy.orm import defer, selectinload
 from backend.app import get_db_session
 from backend.utils.dcf import get_dcf_analyses, get_effective_betas
 from backend.utils.drawdown import compute_max_drawdown, underwater_series
+from backend.utils.earnings_dates import announcement_date
 from backend.utils.fcf import trailing_fcf
 from backend.utils.valuation import net_margin, peg_ratio, valuation_metrics
 from backend.utils.form13f import _get_form13f_for_instruments
@@ -207,28 +208,10 @@ async def _get_earnings_signals(session: AsyncSession, items: list) -> dict[int,
             "yahoo_earnings": (yh.earnings or {}) if yh else {},
         }
 
-    # SEC saves period-end as EarningsReport.date (map forward to Yahoo's announcement);
-    # UK RNS saves the announcement date itself and yfinance often lacks historical LSE
-    # earnings, so use it directly.
     announcement_map: dict[int, tuple] = {}  # inst_id -> (symbol, ann_date | None)
-    for inst_id, (rdate, _) in latest_reports.items():
-        ctx = inst_ctx.get(inst_id, {})
-        symbol = ctx.get("symbol")
-        best: date | None = None
-        if symbol and symbol.endswith(".L"):
-            best = rdate
-        else:
-            best_delta = float("inf")
-            for date_str in ctx.get("yahoo_earnings", {}):
-                try:
-                    yd = date.fromisoformat(date_str[:10])
-                    delta = (yd - rdate).days
-                    if 0 <= delta <= 90 and delta < best_delta:
-                        best_delta = delta
-                        best = yd
-                except (ValueError, TypeError):
-                    pass
-        announcement_map[inst_id] = (symbol, best)
+    for inst_id, (rdate, metrics) in latest_reports.items():
+        ctx = inst_ctx[inst_id]
+        announcement_map[inst_id] = (ctx["symbol"], announcement_date(rdate, metrics, ctx["yahoo_earnings"]))
 
     # Bulk price query for all announcement dates
     price_map: dict[tuple, float] = {}
