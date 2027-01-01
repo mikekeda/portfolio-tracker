@@ -59,3 +59,14 @@ test('suggestion details expose the carried observation date', async () => {
   fireEvent.click(await screen.findByText('thesis band'));
   expect(screen.getByText('Price and technical observations as of 2026-09-21')).toBeInTheDocument();
 });
+
+test('the cost of a trade is not called an FX fee only: it holds stamp duty and transaction taxes too', async () => {
+  const suggestion = { id: 1, symbol: 'ACME.PA', name: 'Acme', action: 'ADD', value_gbp: 1000, fee_gbp: 5.5, score: null,
+    weight_before: 0.01, weight_after: 0.02, rationale: {}, constraint_adjustments: [], status: 'proposed' };
+  portfolioAPI.getAgentSuggestions.mockResolvedValue({ date: '2026-12-31', suggestions: [suggestion] });
+  portfolioAPI.getAgentSuggestionsHistory.mockResolvedValue({ suggestions: [] });
+  render(<Agent />);
+  fireEvent.click((await screen.findByText('ACME.PA')).closest('tr'));
+  expect(screen.getByText('Fees and taxes: £5.50')).toBeInTheDocument();
+  expect(screen.queryByText(/FX fee/)).not.toBeInTheDocument();
+});

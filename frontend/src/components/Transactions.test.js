@@ -102,3 +102,19 @@ test.each([
   expect(card).toHaveTextContent(left);
   expect(card).toHaveTextContent(used);
 });
+
+test('money taken out carries a minus sign in its row and in the net', async () => {
+  portfolioAPI.getTransactions.mockResolvedValue({
+    years: [2026], top_dividend_payers: [], dividends_chart: [], summary: FULL_2026,
+    transactions: [
+      { ...dividend('2026-12-10', null, -1500), action: 'Withdrawal' },
+      { ...dividend('2026-12-09', null, 1000), action: 'Deposit' },
+    ],
+  });
+  render(<Transactions />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Cash' }));
+  const row = (label) => screen.getByText(label, { selector: '.txn-badge' }).closest('tr');
+  expect(row('Withdrawal').cells[5]).toHaveTextContent(/^−1,500\.00$/);
+  expect(row('Deposit').cells[5]).toHaveTextContent(/^1,000\.00$/);
+  expect(screen.getByText(/Net:/)).toHaveTextContent('Net: -£500.00');
+});

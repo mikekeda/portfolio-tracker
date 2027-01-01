@@ -15,7 +15,9 @@ jest.mock('../services/api', () => ({
 jest.mock('recharts', () => {
   const Box = ({ children }) => <div>{children}</div>;
   return {
-    ResponsiveContainer: Box, LineChart: Box, Line: ({ dataKey }) => <i data-testid="line">{dataKey}</i>,
+    ResponsiveContainer: Box,
+    LineChart: ({ data, children }) => <div data-testid="chart" data-days={JSON.stringify(data.map(d => d.date))}>{children}</div>,
+    Line: ({ dataKey }) => <i data-testid="line">{dataKey}</i>,
     CartesianGrid: () => null, Legend: () => null, Tooltip: () => null, XAxis: () => null, YAxis: () => null,
   };
 });
@@ -52,4 +54,16 @@ test('an up-to-date breakdown shows no warning', async () => {
   render(<Allocations />);
   expect(await screen.findAllByTestId('line')).toHaveLength(allLines.length);
   expect(screen.queryByRole('status')).not.toBeInTheDocument();
+});
+
+test('the same day in two years stays two points', async () => {
+  // Recharts looks a hovered point up by its label, so equal labels show the older year's numbers.
+  portfolioAPI.getHistory.mockResolvedValue({
+    history: [{ date: '2025-12-31', ...breakdown }, { date: '2026-12-31', ...breakdown }],
+  });
+  render(<Allocations />);
+  const [chart] = await screen.findAllByTestId('chart');
+  const [older, newer] = JSON.parse(chart.dataset.days);
+  expect(older).toMatch(/^Dec 31,.*25$/);
+  expect(newer).toMatch(/^Dec 31,.*26$/);
 });

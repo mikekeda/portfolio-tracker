@@ -27,7 +27,9 @@ STAMP = datetime(2026, 12, 31)
         # SEC filings are stored under the quarter's end: the first results date after it.
         (QUARTER_END, {"report_type": "10-Q"}, ["2027-01-28", "2026-10-28", "2026-07-29"], date(2026, 10, 28)),
         (QUARTER_END, {}, ["2026-10-28 16:00:00-04:00"], date(2026, 10, 28)),  # older rows have no type
-        (QUARTER_END, {"report_type": "10-Q"}, ["2026-09-30"], QUARTER_END),
+        # Results out the day a quarter ends are an earlier one's: Rekor's for 2025 came on 31 March.
+        (date(2026, 3, 31), {"report_type": "10-Q"}, ["2026-03-31", "2026-05-11"], date(2026, 5, 11)),
+        (QUARTER_END, {"report_type": "10-Q"}, ["2026-10-08"], date(2026, 10, 8)),  # as fast as Delta, the fastest
         (QUARTER_END, {"report_type": "10-Q"}, ["2026-09-29", "2026-12-30"], None),  # 91 days later is the next quarter
         (QUARTER_END, {"report_type": "10-Q"}, [], None),
         # Foreign papers can be stored under the day they were filed, just after the results.

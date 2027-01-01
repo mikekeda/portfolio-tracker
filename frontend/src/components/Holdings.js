@@ -271,8 +271,10 @@ const CSV_PERCENT_KEYS = new Set([
   'portfolio_pct', 'return_pct', 'prediction',
   'profit_margins', 'revenue_growth',
   'roic', 'free_cashflow_yield', 'fifty_two_week_high_distance',
-  'short_percent_of_float', 'dcf_diff',
+  'short_percent_of_float',
 ]);
+// Sent as fractions; the table and the CSV show percent.
+const CSV_FRACTION_KEYS = new Set(['dcf_diff']);
 
 function formatCSVValue(value, key) {
   if (value === null || value === undefined) return '';
@@ -282,6 +284,7 @@ function formatCSVValue(value, key) {
   }
   if (typeof value === 'object') return '';
   if (typeof value === 'number') {
+    if (CSV_FRACTION_KEYS.has(key)) return (value * 100).toFixed(2);
     return CSV_PERCENT_KEYS.has(key) ? value.toFixed(2) : value.toString();
   }
   // Escape strings that contain CSV-sensitive characters
@@ -389,10 +392,12 @@ const Holdings = () => {
     });
   }, []);
 
-  const clearSelection = useCallback(() => {
-    setSelectedStocks(new Set());
-    setShowOnlySelected(false);
-  }, []);
+  const clearSelection = useCallback(() => setSelectedStocks(new Set()), []);
+
+  // Otherwise the next single tick would hide every other row.
+  useEffect(() => {
+    if (selectedStocks.size === 0) setShowOnlySelected(false);
+  }, [selectedStocks]);
 
   const toggleShowSelected = useCallback(() => {
     setShowOnlySelected(prev => !prev);
@@ -469,11 +474,7 @@ const Holdings = () => {
     return result;
   }, [holdings, riskDeltas, selectedScreeners, selectedTags, showOnlySelected, selectedStocks]);
 
-  // Toggle select all based on currently filtered/visible rows
-  const toggleSelectAll = useCallback(() => {
-    // Get symbols from filteredHoldings at call time (not dependency time)
-    const visibleSymbols = filteredHoldings.map(h => h.yahoo_symbol || h.t212_code);
-
+  const toggleSelectAll = useCallback((visibleSymbols) => {
     setSelectedStocks(prev => {
       const allSelected = visibleSymbols.length > 0 &&
                           visibleSymbols.every(symbol => prev.has(symbol));
@@ -489,7 +490,7 @@ const Holdings = () => {
 
       return newSet;
     });
-  }, [filteredHoldings]);
+  }, []);
 
   const columns = useMemo(
     () => {
@@ -508,7 +509,7 @@ const Holdings = () => {
             <input
               type="checkbox"
               checked={allSelected}
-              onChange={toggleSelectAll}
+              onChange={() => toggleSelectAll(visibleSymbols)}
               title="Select/Deselect all visible rows"
             />
           );
@@ -1542,7 +1543,7 @@ const Holdings = () => {
         size: 70,
       }),
     ];
-    return showAll ? cols.filter(col => !POSITION_ONLY_COLUMN_IDS.includes(col.id)) : cols;
+    return showAll ? cols.filter(col => !POSITION_ONLY_COLUMN_IDS.includes(col.accessorKey)) : cols;
   },
   [barRanges, quickRatioThresholds, selectedStocks, toggleSelectAll, toggleStockSelection, availableScreeners, selectedScreeners, selectedTags, showAll, handleScreenerChange]
   );

@@ -120,7 +120,7 @@ const Agent = () => {
                 ))}
               </div>
             )}
-            {s.fee_gbp > 0 && <div className="agent-detail-line">FX fee: £{s.fee_gbp.toFixed(2)}</div>}
+            {s.fee_gbp > 0 && <div className="agent-detail-line">Fees and taxes: £{s.fee_gbp.toFixed(2)}</div>}
           </td>
         </tr>
       )}

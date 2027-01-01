@@ -462,7 +462,7 @@ const Transactions = () => {
               <> · Total: <strong className="positive">{fmtMoney(filteredTotal.amount, false)}</strong></>
             )}
             {!hideAmounts && typeFilter === 'cash' && filteredTotal.amount !== 0 && (
-              <> · Net: <strong>{fmtMoney(filteredTotal.amount, false)}</strong></>
+              <> · Net: <strong>{fmtMoney(filteredTotal.amount, false, { sign: filteredTotal.amount < 0 })}</strong></>
             )}
             {!hideAmounts && typeFilter === 'trades' && filteredTotal.hasPnl && (
               <> · Realized P&amp;L: <strong className={filteredTotal.pnl >= 0 ? 'positive' : 'negative'}>
@@ -525,7 +525,7 @@ const Transactions = () => {
                       })() : '—'}
                     </td>
                     <td className={`r txn-mono${isBuy ? ' negative' : isSell || isDividend ? ' positive' : ''}`}>
-                      {fmtAmt(txn.total, hideAmounts)}
+                      {fmtAmt(txn.total, hideAmounts, { sign: txn.total < 0 })}
                     </td>
                     <td className="r txn-mono">
                       {txn.result != null ? (

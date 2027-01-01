@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import PropTypes from 'prop-types';
 import { Link } from 'react-router-dom';
 import { portfolioAPI } from '../services/api';
+import { nativePrice } from '../utils/currency';
 import './EarningsCalendar.css';
 
 const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'];
@@ -71,15 +72,20 @@ SignalPill.propTypes = {
   conviction: PropTypes.string,
 };
 
-const PriceDelta = ({ priceAtDate, currentPrice, priceChangePct }) => {
+const fmtPrice = (price, currency) => {
+  const { symbol, value } = nativePrice(price, currency);
+  return `${symbol}${value.toFixed(2)}`;
+};
+
+const PriceDelta = ({ priceAtDate, currentPrice, priceChangePct, currency }) => {
   if (priceAtDate == null || currentPrice == null || priceChangePct == null) return null;
   const positive = priceChangePct >= 0;
   return (
     <div className="ec-price-delta">
       <span className="ec-price-delta-label">At earnings</span>
-      <span className="ec-price-delta-at">${priceAtDate.toFixed(2)}</span>
+      <span className="ec-price-delta-at">{fmtPrice(priceAtDate, currency)}</span>
       <span className="ec-price-delta-sep">→</span>
-      <span className="ec-price-delta-now">${currentPrice.toFixed(2)}</span>
+      <span className="ec-price-delta-now">{fmtPrice(currentPrice, currency)}</span>
       <span className={`ec-price-delta-pct ${positive ? 'positive' : 'negative'}`}>
         {positive ? '+' : ''}{priceChangePct.toFixed(1)}%
       </span>
@@ -91,6 +97,7 @@ PriceDelta.propTypes = {
   priceAtDate: PropTypes.number,
   currentPrice: PropTypes.number,
   priceChangePct: PropTypes.number,
+  currency: PropTypes.string,
 };
 
 // ── Event chip (tiny, shown in calendar cells) ───────────────────────────────
@@ -134,17 +141,14 @@ EventChip.propTypes = {
 
 // ── Detail panel for all events on a selected day ────────────────────────────
 
-const fmtEps = (v) =>
-  v != null ? (v >= 0 ? `$${v.toFixed(2)}` : `-$${Math.abs(v).toFixed(2)}`) : '—';
+// Yahoo doesn't name the currency of its earnings per share, which for foreign stocks can be another one.
+const fmtEps = (v, currency) =>
+  v != null ? `${v < 0 ? '-' : ''}${currency === 'USD' ? '$' : ''}${Math.abs(v).toFixed(2)}` : '—';
 
-// Format a period-end date as a quarter label, e.g. "Q4 2025 · Dec 31"
 const fmtPeriod = (isoDate) => {
   if (!isoDate) return null;
-  const d = new Date(isoDate + 'T00:00:00');
-  const m = d.getMonth();
-  const q = m <= 2 ? 'Q1' : m <= 5 ? 'Q2' : m <= 8 ? 'Q3' : 'Q4';
-  const day = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-  return `${q} ${d.getFullYear()} · ends ${day}`;
+  const end = new Date(isoDate + 'T00:00:00');
+  return `period ends ${end.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}`;
 };
 
 const DayDetail = ({ date, events }) => {
@@ -183,11 +187,11 @@ const DayDetail = ({ date, events }) => {
                 <div className="ec-detail-eps">
                   <div className="ec-detail-eps-row">
                     <span className="ec-detail-eps-label">EPS est.</span>
-                    <span className="ec-detail-eps-value">{fmtEps(ev.eps_estimate)}</span>
+                    <span className="ec-detail-eps-value">{fmtEps(ev.eps_estimate, ev.currency)}</span>
                   </div>
                   <div className="ec-detail-eps-row">
                     <span className="ec-detail-eps-label">EPS actual</span>
-                    <span className="ec-detail-eps-value">{fmtEps(ev.eps_actual)}</span>
+                    <span className="ec-detail-eps-value">{fmtEps(ev.eps_actual, ev.currency)}</span>
                   </div>
                   {ev.surprise_pct != null && (
                     <div className="ec-detail-eps-row">
@@ -202,6 +206,7 @@ const DayDetail = ({ date, events }) => {
                 priceAtDate={ev.price_at_date}
                 currentPrice={ev.current_price}
                 priceChangePct={ev.price_change_pct}
+                currency={ev.currency}
               />
 
               {ev.rationale_snippet && (

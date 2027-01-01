@@ -188,6 +188,8 @@ test.each([
     'from £11.00 on Nov 12', 'Announced Nov 12, 2026', 'Announced 2026-11-12'],
   ['a stock in euros, stored under the end of the quarter', 'EUR', '2026-09-30', '2026-11-05', 80, 88,
     'from €80.00 on Nov 5', 'Period ends Sep 30, 2026 · Announced Nov 5, 2026', 'Period ending 2026-09-30 · Announced 2026-11-05'],
+  ['a foreign stock, stored under the day of filing', 'USD', '2026-12-02', '2026-12-01', 80, 88,
+    'from $80.00 on Dec 1', 'Announced Dec 1, 2026', 'Announced 2026-12-01'],
 ])('the change since results names the right price and day for %s', async (_, currency, date, announced, then, now, from, dates, hover) => {
   const data = payload(true);
   data.instrument.currency = currency;

@@ -282,7 +282,7 @@ const Allocations = () => {
           const processedData = historyData.history
             .map(item => {
               const out = {
-                date:     new Date(item.date).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
+                date:     new Date(`${item.date}T00:00:00`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: '2-digit' }),
                 fullDate: item.date,
               };
               ['country_allocation', 'sector_allocation', 'currency_allocation', 'etf_equity_split'].forEach(type => {

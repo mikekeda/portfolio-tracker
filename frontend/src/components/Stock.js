@@ -291,9 +291,9 @@ const formatDate = (dateString) => {
   });
 };
 
-/** A report's period and announcement days; UK reports are stored under the announcement and name no period. */
+/** A report's period and announcement days; some are stored under the announcement or filing day and name no period. */
 const reportDates = (report, periodLabel, format = (day) => day) => [
-  report.date !== report.announcement_date && `${periodLabel} ${format(report.date)}`,
+  (!report.announcement_date || report.date < report.announcement_date) && `${periodLabel} ${format(report.date)}`,
   report.announcement_date && `Announced ${format(report.announcement_date)}`,
 ].filter(Boolean).join(' · ');
 
@@ -335,6 +335,13 @@ const getRangeCutoff = (chartDays) => {
   return cutoff;
 };
 
+// Closes end yesterday, so one day back from now there is none: that range shows the last two.
+const pricesInRange = (rows, chartDays) => {
+  if (Number(chartDays) === 1) return rows.slice(-2);
+  const cutoff = getRangeCutoff(chartDays);
+  return rows.filter((row) => new Date(row.date) >= cutoff);
+};
+
 // Covered span of a chronologically sorted series, for the panel subheads
 const formatSpan = (rows) => {
   if (rows.length === 0) return null;
@@ -346,7 +353,7 @@ const formatSpan = (rows) => {
  * Thin a dense daily series to roughly MAX_CHART_POINTS for rendering.
  *
  * Keeps each bucket's high and low so the envelope survives, plus every point
- * carrying an order marker. Series at or under the cap are returned untouched.
+ * carrying an order or split marker. Series at or under the cap are returned untouched.
  */
 const thinSeries = (rows) => {
   if (rows.length <= MAX_CHART_POINTS) return rows;
@@ -363,7 +370,7 @@ const thinSeries = (rows) => {
     keep.add(hi);
   }
   rows.forEach((r, i) => {
-    if (r.order) keep.add(i);
+    if (r.order || r.split) keep.add(i);
   });
   return [...keep].sort((a, b) => a - b).map((i) => rows[i]);
 };
@@ -697,8 +704,7 @@ const Stock = () => {
 
     // Clip by date so the displayed range matches exactly what the user selected.
     // The extra 300 calendar days fetched above are used only for SMA warm-up.
-    const cutoff = getRangeCutoff(chartDays);
-    const display = sorted.filter(p => new Date(p.date) >= cutoff);
+    const display = pricesInRange(sorted, chartDays);
 
     if (priceMetric === 'price_pct_change') {
       if (display.length === 0) return [];
@@ -723,13 +729,12 @@ const Stock = () => {
   const benchSeries = useMemo(() => {
     if (priceMetric !== 'price_pct_change') return [];
     const benchmarks = data?.benchmarks || {};
-    const cutoff = getRangeCutoff(chartDays);
     return Object.entries(benchmarks)
       .map(([sym, series]) => {
-        const display = Object.entries(series)
+        const rows = Object.entries(series)
           .map(([date, value]) => ({ date, value }))
-          .sort((a, b) => new Date(a.date) - new Date(b.date))
-          .filter(p => new Date(p.date) >= cutoff);
+          .sort((a, b) => new Date(a.date) - new Date(b.date));
+        const display = pricesInRange(rows, chartDays);
         if (display.length === 0) return null;
         const base = display[0].value;
         return {
@@ -781,7 +786,7 @@ const Stock = () => {
     };
 
     return thinSeries(priceData.map(pricePoint => {
-      const point = { ...pricePoint };
+      const point = { ...pricePoint, split: pricePoint.originalDate in (data?.splits || {}) };
 
       const order = ordersByDate.get(pricePoint.originalDate);
       if (order) {
@@ -810,7 +815,12 @@ const Stock = () => {
 
       return point;
     }));
-  }, [priceData, data?.orders, data?.prices, priceMetric, benchSeries]);
+  }, [priceData, data?.orders, data?.prices, data?.splits, priceMetric, benchSeries]);
+
+  const shownSplits = useMemo(() => {
+    const days = new Set(chartData.filter((d) => d.split).map((d) => d.originalDate));
+    return splitsData.filter((split) => days.has(split.originalDate));
+  }, [chartData, splitsData]);
 
   // The PE, EPS and analyst series ship whole in the payload, so the range is a
   // client-side slice — only the price chart refetches.
@@ -2013,7 +2023,7 @@ const Stock = () => {
                   );
                 })}
                 {/* Add split markers as ReferenceLines */}
-                {splitsData.map((split, index) => (
+                {shownSplits.map((split, index) => (
                   <ReferenceLine
                     key={`price-split-${index}`}
                     x={split.date}
@@ -2029,7 +2039,7 @@ const Stock = () => {
                   />
                 ))}
                 {/* Add invisible lines for legend */}
-                {splitsData.map((split, index) => (
+                {shownSplits.map((split, index) => (
                   <Line
                     key={`price-legend-${index}`}
                     type="monotone"
@@ -2173,38 +2183,6 @@ const Stock = () => {
                     }}
                   />
                 )}
-                {/* Add split markers as ReferenceLines */}
-                {splitsData.map((split, index) => (
-                  <ReferenceLine
-                    key={`pe-split-${index}`}
-                    x={split.date}
-                    stroke={split.color}
-                    strokeWidth={2}
-                    strokeDasharray="5 5"
-                    dot={false}
-                    label={{
-                      value: `${split.ratio}:1`,
-                      position: "top",
-                      style: { fontSize: 10, fill: split.color }
-                    }}
-                  />
-                ))}
-                {/* Add invisible lines for legend */}
-                {splitsData.map((split, index) => (
-                  <Line
-                    key={`pe-legend-${index}`}
-                    type="monotone"
-                    dataKey={() => null}
-                    data={[]}
-                    stroke={split.color}
-                    strokeWidth={2}
-                    strokeDasharray="5 5"
-                    dot={false}
-                    activeDot={false}
-                    name={`${split.ratio}:1 Split`}
-                    connectNulls={false}
-                  />
-                ))}
               </LineChart>
               </ResponsiveContainer>
             </div>

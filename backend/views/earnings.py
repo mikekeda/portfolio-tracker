@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from backend.app import get_db_session
+from backend.utils.earnings_dates import MAX_DAYS_TO_RESULTS, MIN_DAYS_TO_RESULTS, announcement_date
 from config import TIMEZONE
 from models import EarningsReport, HoldingDaily, Instrument, PricesDaily
 
@@ -19,6 +20,8 @@ FILINGS_DIR = Path(__file__).parent.parent.parent / "data" / "filings"
 # Both segments become a path and a glob: no dot-dot, separators or wildcards.
 SYMBOL_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9.\-]{0,19}")
 REPORT_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+# How far Yahoo's results day may lie from the day a report was announced.
+ANNOUNCEMENT_TOLERANCE_DAYS = 5
 
 
 @router.get("/api/earnings/calendar")
@@ -119,24 +122,23 @@ async def get_earnings_calendar(
             if not (window_start <= event_date <= today):
                 continue
 
-            # Match EarningsReport: most recent period date ≤ event_date, within 90 days.
-            # The SEC period-end date always precedes the Yahoo announcement by 30–90 days,
-            # so this reliably identifies the correct quarter's report.
+            has_report = False
             signal = conviction = rationale_snippet = report_period_date = None
             for rdate, metrics in inst_reports:
-                delta = (event_date - rdate).days
-                if 0 <= delta <= 90:
-                    report_period_date = rdate.isoformat()
-                    assessment = (metrics or {}).get("investment_assessment") or {}
+                announced = announcement_date(rdate, metrics, yahoo_earnings)
+                names_period = announced is None or rdate < announced
+                if names_period:
+                    has_report = MIN_DAYS_TO_RESULTS <= (event_date - rdate).days <= MAX_DAYS_TO_RESULTS
+                else:
+                    has_report = abs((event_date - announced).days) <= ANNOUNCEMENT_TOLERANCE_DAYS
+                if has_report:
+                    report_period_date = rdate.isoformat() if names_period else None
+                    assessment = metrics.get("investment_assessment") or {}
                     signal = assessment.get("recommendation")
                     conviction = assessment.get("conviction")
                     rationale = assessment.get("rationale") or ""
                     rationale_snippet = rationale[:180].rstrip() or None
                     break
-
-            # has_report is true whenever we have the report for this period,
-            # regardless of whether the LLM produced a signal recommendation.
-            has_report = report_period_date is not None
 
             # Price on announcement date (try exact date, then up to 4 next trading days)
             price_at_date = None
@@ -159,6 +161,7 @@ async def get_earnings_calendar(
                     "date": event_date.isoformat(),
                     "symbol": symbol,
                     "name": name,
+                    "currency": inst.currency,
                     "type": "past",
                     "has_report": has_report,
                     "eps_estimate": float(eps_est) if eps_est is not None else None,
@@ -188,6 +191,7 @@ async def get_earnings_calendar(
                         "date": upcoming_date.isoformat(),
                         "symbol": symbol,
                         "name": name,
+                        "currency": inst.currency,
                         "type": "upcoming",
                         "date_is_estimate": bool(yh.info.get("isEarningsDateEstimate")),
                         "has_report": False,

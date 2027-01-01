@@ -41,6 +41,8 @@ const isRiskHeavy = (h) =>
 // The diverging chart shows the largest |risk - weight| gaps; the rest are noise.
 const CHART_TOP_N = 20;
 
+const CONVICTION_RANK = { low: 1, medium: 2, high: 3 };
+
 // Screener cells colour on score/max: a fixed cutoff would be unreachable for
 // financials. Same 0.6 "good" bar as Holdings and Stock.
 const SCREENER_GOOD_RATIO = 0.6;
@@ -213,6 +215,7 @@ const Risk = () => {
     screener_score: scores?.[h.symbol]?.score ?? null,
     screener_score_max: scores?.[h.symbol]?.max ?? null,
     rc_minus_weight: h.risk_contribution - h.weight,
+    conviction_rank: CONVICTION_RANK[h.conviction] ?? null,
   }));
 
   const chartData = rows
@@ -605,7 +608,7 @@ const Risk = () => {
               <SortableTh label="Weight" colKey="weight" sort={detailSort} setSort={setDetailSort} className="num" />
               <SortableTh label="Risk contrib." colKey="risk_contribution" sort={detailSort} setSort={setDetailSort} className="num" />
               <SortableTh label="Risk − weight" colKey="rc_minus_weight" sort={detailSort} setSort={setDetailSort} className="num" />
-              <SortableTh label="Conviction" colKey="conviction" sort={detailSort} setSort={setDetailSort} defaultDir="asc" />
+              <SortableTh label="Conviction" colKey="conviction_rank" sort={detailSort} setSort={setDetailSort} />
               <th className="num">Risk band</th>
               <SortableTh label="+£1k Δvol (bp)" colKey="next_1k_vol_delta_bp" sort={detailSort} setSort={setDetailSort} defaultDir="asc" className="num" />
               <SortableTh label="Screener" colKey="screener_score" sort={detailSort} setSort={setDetailSort} className="num" />
