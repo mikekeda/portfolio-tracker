@@ -3,12 +3,14 @@ scripts/run_position_review.py
 ==============================
 Generate (or refresh) LLM position reviews for held instruments with a thesis.
 
-Skips instruments whose context hash matches the latest row. Run from project root:
+Skips instruments whose context hash matches the latest row, unless that row changed the
+action: a second review then has to confirm it. Run from project root:
 
     python scripts/run_position_review.py
 """
 
 import asyncio
+from datetime import datetime
 
 from pydantic import ValidationError
 from sqlalchemy import select
@@ -16,14 +18,10 @@ from sqlalchemy.orm import selectinload
 
 from backend.app import get_session
 from backend.schemas.instrument_thesis import InstrumentThesisSchema
-from backend.utils.position_review import (
-    MODEL,
-    build_context,
-    generate_assessment,
-    hash_context,
-)
+from backend.utils.position_review import build_context, generate_assessment, hash_context, macro_regime
+from backend.utils.review_history import shown_reviews
 from backend.views.portfolio import build_portfolio
-from config import logger
+from config import TIMEZONE, logger
 from models import Instrument, MarketMetricsDaily, PositionReview
 
 
@@ -54,6 +52,14 @@ async def run_position_reviews() -> None:
                 select(MarketMetricsDaily).order_by(MarketMetricsDaily.date.desc()).limit(1)
             )
         ).scalar_one_or_none()
+        # Not today's row: it changes until the evening, which could undo a regime already acted on.
+        readings = await session.execute(
+            select(MarketMetricsDaily.fear_greed_index, MarketMetricsDaily.vix)
+            .where(MarketMetricsDaily.date < datetime.now(TIMEZONE).date())
+            .order_by(MarketMetricsDaily.date)
+        )
+        regime = macro_regime(readings)
+        reviews = await shown_reviews(session, [inst.id for inst in by_symbol.values()])
 
         processed = 0
         skipped_unchanged = 0
@@ -85,27 +91,20 @@ async def run_position_reviews() -> None:
                 processed += 1
                 continue
 
-            ctx = build_context(holding=h, instrument=instrument, thesis=thesis, macro=macro_row)
-            review_inputs.append((sym, instrument.id, ctx, hash_context(ctx)))
+            ctx = build_context(holding=h, instrument=instrument, thesis=thesis, macro=macro_row, regime=regime)
+            inputs_hash = hash_context(ctx)
+            latest, unconfirmed = reviews.get(instrument.id, (None, None))
+            if latest and not unconfirmed and latest.inputs_hash == inputs_hash:
+                logger.info("[skip] %s — inputs unchanged since %s", sym, latest.created_at.isoformat())
+                skipped_unchanged += 1
+                processed += 1
+                continue
+
+            review_inputs.append((sym, instrument.id, ctx, inputs_hash))
 
         # Phase 2 — LLM calls and inserts, plain data only.
         for sym, instrument_id, ctx, inputs_hash in review_inputs:
             try:
-                latest = (
-                    await session.execute(
-                        select(PositionReview)
-                        .where(PositionReview.instrument_id == instrument_id)
-                        .order_by(PositionReview.created_at.desc())
-                        .limit(1)
-                    )
-                ).scalar_one_or_none()
-
-                if latest and latest.inputs_hash == inputs_hash:
-                    logger.info("[skip] %s — inputs unchanged since %s", sym, latest.created_at.isoformat())
-                    skipped_unchanged += 1
-                    processed += 1
-                    continue
-
                 payload = generate_assessment(ctx, ticker=sym)
                 if payload is None:
                     logger.warning("[skip] %s — Gemini call failed", sym)
@@ -115,7 +114,7 @@ async def run_position_reviews() -> None:
 
                 session.add(PositionReview(
                     instrument_id=instrument_id,
-                    model=MODEL,
+                    model=payload.pop("model"),
                     inputs_hash=inputs_hash,
                     payload=payload,
                     summary=payload["rationale"],

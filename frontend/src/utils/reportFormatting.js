@@ -5,6 +5,10 @@ const escapeHtml = (value) => value
   .replace(/"/g, '&quot;')
   .replace(/'/g, '&#39;');
 
+export const reviewActionLabel = (action) => (
+  action === 'no_action' ? 'No action' : action.charAt(0).toUpperCase() + action.slice(1)
+);
+
 export const markdownToHtml = (markdown) => {
   if (!markdown) return '';
   const bold = (s) => s.replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>');

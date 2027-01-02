@@ -11,29 +11,22 @@ import json
 import logging
 import math
 from datetime import date, datetime
-from typing import Any, Literal
+from typing import Any, Iterable, Literal
 
 from google import genai
+from google.genai import types
 from pydantic import BaseModel, Field
 
 from backend.schemas.instrument_thesis import InstrumentThesisSchema
 from backend.utils.llm_json import strip_nuls, undo_double_escapes
 from backend.utils.pe_history import MIN_PE_SAMPLE, harmonic_mean_pe, pe_series
 from backend.utils.valuation import market_cap_currency
-from config import GEMINI_API_KEY, TIMEZONE, logger
+from config import GEMINI_API_KEY, GEMINI_MODEL, TIMEZONE, logger
 from models import EarningsReport, Instrument, MarketMetricsDaily
 
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("google_genai").setLevel(logging.WARNING)
 
-# GA model — the gemini-3-flash-preview line graduated as 3.5 Flash; preview
-# endpoints get retired without notice, so pin the stable id.
-MODEL = "gemini-3.5-flash"
-# Near-deterministic output: assessments should not vary run-to-run.
-TEMPERATURE = 0.1
-# A malformed response is a degenerate sample; retrying at the same temperature
-# tends to replay it, so the second attempt deliberately samples wider.
-RETRY_TEMPERATURE = 0.4
 # A valid payload is ~1-2k tokens; the cap kills runaway generations (observed:
 # a 64KB response with an invalid \uXXXX escape on PARRO.PA, 2026-07-06) while
 # leaving headroom for the model's internal thinking tokens.
@@ -41,6 +34,13 @@ MAX_OUTPUT_TOKENS = 8192
 
 _EARNINGS_SUMMARY_MAX_CHARS = 1500
 _RECENT_EARNINGS_LIMIT = 3
+
+# A regime starts at its threshold and ends only once the reading is past the buffer.
+FEAR_MAX = 40
+GREED_MIN = 60
+FEAR_GREED_BUFFER = 10
+VIX_ELEVATED_MIN = 25
+VIX_BUFFER = 5
 
 PositionAction = Literal["no_action", "hold", "add", "trim", "exit"]
 SignalStrength = Literal["none", "low", "medium", "high"]
@@ -125,14 +125,16 @@ override anything else you have been trained to do:
    answer is `hold`. If there is not enough data to form a view, return
    `no_action` with `signal_strength: none`.
 
-3. CONTRARIAN REWEIGHT. Read the `macro` section first.
-     - If `vix` is low and `fear_greed_index` is in greed/extreme-greed
-       (>= 60): apply extra skepticism to bullish actions, discount
-       narrative-driven catalysts, raise the bar for `add`.
-     - If `vix` is high and `fear_greed_index` is in fear/extreme-fear
-       (<= 40): apply extra weight to durable fundamentals, discount
-       narrative-driven concerns, and raise the bar for a `trim` / `exit`
-       **that rests on narrative** — see the carve-out.
+3. CONTRARIAN REWEIGHT. Read `macro_regime` first and take the regime from it;
+   `macro` holds the raw readings, which can sit just outside a regime that
+   still applies.
+     - If `vix_elevated` is false and `fear_greed` is `greed`: apply extra
+       skepticism to bullish actions, discount narrative-driven catalysts,
+       raise the bar for `add`.
+     - If `vix_elevated` is true and `fear_greed` is `fear`: apply extra
+       weight to durable fundamentals, discount narrative-driven concerns,
+       and raise the bar for a `trim` / `exit` **that rests on narrative** —
+       see the carve-out.
    Capitulation makes weak fundamentals look terminal; euphoria makes weak
    fundamentals look temporary. Resist the prevailing mood. Note the
    reweight you applied in `rationale`.
@@ -203,6 +205,25 @@ history. Compare them only against `pe_ratio` (the same trailing basis).
 the 5-year trailing stats; doing so systematically overstates cheapness.
 Quote forward P/E on its own or against the current trailing P/E.
 
+TRENDS. `roic_trend`, `margin_trend` and `revenue_growth_trend` describe CHANGE
+OVER TIME. Take them only from `trends` or from a period-on-period comparison
+stated in `recent_earnings`; without either, answer `unknown`. A level is not a
+trend: a low or negative ROIC is not `deteriorating`, and a high one is not
+`improving`.
+  - `*_change_pts` are percentage points, newest minus oldest; positive is
+    improving, and a small change is `stable`.
+  - `roic_3y_min_pct` is the lowest of the last three fiscal years. When it
+    equals `fundamentals.roic_pct`, the newest year is the lowest.
+  - `roic_ttm_change_pts` belongs to `roic_ttm_pct`, not to `roic_pct`. It
+    compares twelve-month windows that are often only one quarter apart, so it
+    shows a trend only when it is large against the level. Where it disagrees
+    with the fiscal years, the fiscal years win.
+  - The margin changes compare the newest quarter with the one three quarters
+    earlier, so a season or a one-off can cause them. Use a year-on-year
+    comparison from `recent_earnings` instead whenever there is one.
+  - `revenue_growth_4q_avg_pct` is the average year-on-year growth of recent
+    quarters; compare `fundamentals.revenue_growth_yoy_pct` with it.
+
 This investor uses ROIC over ROE (leverage-neutral). Quality matters more
 than short-term beats: a weak quarter that does not damage the long-term
 thesis is not a reason to trim. Deteriorating ROIC, moat erosion, or capital
@@ -224,7 +245,7 @@ above 20%; currently 24%, decelerating". Put it in `rationale`.
 
 Do NOT attempt to forecast index returns or claim this stock will or will not
 beat one. You have no index data in the context and must not recall any (rule
-1 and rule 5 apply here without exception). `technical.rs_6m_vs_spy` is the
+1 and rule 6 apply here without exception). `technical.rs_6m_vs_spy` is the
 only sanctioned relative-performance field — it is 6-month relative strength
 versus the S&P 500 tracker; cite it as one input among several, never as proof
 of future relative return.
@@ -233,8 +254,8 @@ Generate the structured fields and a markdown `rationale` (~150-300 words)
 covering: thesis status, quality trajectory, valuation in context, specific
 risk flags grounded in the provided data, catalysts, the contrarian reweight
 applied, and the bottom-line action with conviction. Use **bold** for key
-numbers; cite specific values from the context (e.g. "**ROIC 28.5%**, up from
-22.1% three years ago").
+numbers; cite specific values from the context (e.g. "**ROIC 28.5%**, above
+its three-year low of 22.1%").
 
 Finish with `headline`: ONE plain-text line (max 140 characters) stating the
 action and its single primary driver, citing one specific number from the
@@ -318,12 +339,37 @@ def _macro_context(row: MarketMetricsDaily | None) -> dict[str, Any]:
     }
 
 
+def _fear_greed_regime(current: str | None, reading: float) -> str:
+    if reading <= FEAR_MAX or (current == "fear" and reading <= FEAR_MAX + FEAR_GREED_BUFFER):
+        return "fear"
+    if reading >= GREED_MIN or (current == "greed" and reading >= GREED_MIN - FEAR_GREED_BUFFER):
+        return "greed"
+    return "neutral"
+
+
+def macro_regime(readings: Iterable[tuple[float | None, float | None]]) -> dict[str, Any]:
+    """Market regime after the daily (Fear & Greed, VIX) readings, oldest first.
+
+    A reading near a threshold keeps the regime it came from, and so does a missing one:
+    every change of regime re-reviews the whole portfolio.
+    """
+    fear_greed: str | None = None
+    vix_elevated: bool | None = None
+    for index, vix in readings:
+        if index is not None:
+            fear_greed = _fear_greed_regime(fear_greed, index)
+        if vix is not None:
+            vix_elevated = vix >= VIX_ELEVATED_MIN - (VIX_BUFFER if vix_elevated else 0)
+    return {"fear_greed": fear_greed, "vix_elevated": vix_elevated}
+
+
 def build_context(
     *,
     holding: dict,
     instrument: Instrument,
     thesis: InstrumentThesisSchema | None,
     macro: MarketMetricsDaily | None,
+    regime: dict[str, Any],
 ) -> dict[str, Any]:
     """Build the canonical input dict the LLM sees for one held instrument."""
     info = (instrument.yahoo.info or {}) if instrument.yahoo else {}
@@ -373,6 +419,14 @@ def build_context(
             "market_cap": holding.get("market_cap"),
             "total_revenue": holding.get("total_revenue"),
         },
+        "trends": {
+            "roic_ttm_pct": holding.get("roic_ttm"),
+            "roic_ttm_change_pts": holding.get("roic_ttm_trend"),
+            "roic_3y_min_pct": holding.get("roic_3y_min"),
+            "gross_margin_change_pts": holding.get("gross_margin_trend_4q"),
+            "operating_margin_change_pts": holding.get("operating_margin_trend_4q"),
+            "revenue_growth_4q_avg_pct": holding.get("revenue_growth_4q_avg"),
+        },
         "valuation": {
             "pe_ratio": holding.get("pe_ratio"),
             "forward_pe_ratio": holding.get("forward_pe_ratio"),
@@ -414,6 +468,7 @@ def build_context(
         },
         "recent_earnings": _summarize_earnings(sorted_earnings),
         "macro": _macro_context(macro),
+        "macro_regime": regime,
         "thesis": thesis.model_dump() if thesis else None,
         "thesis_rule_eval": holding["thesis_rule_eval"],
     }
@@ -431,9 +486,11 @@ def _round_floats(obj: Any, decimals: int = 2) -> Any:
     return obj
 
 
-# Bump to force portfolio-wide review regeneration on the next run (busts every
-# stored inputs_hash) after schema or prompt changes that alter the payload.
-_CONTEXT_VERSION = 6
+# Bump after a prompt or schema change: every holding is reviewed again on the next
+# run, and each review stores this as its prompt_version.
+_CONTEXT_VERSION = 7
+# Figures that move with the share price or exchange rate every day.
+_PRICE_DRIVEN_FUNDAMENTALS = frozenset({"market_cap", "total_revenue", "free_cashflow_yield_pct"})
 
 
 def _slow_inputs(ctx: dict) -> dict:
@@ -444,16 +501,8 @@ def _slow_inputs(ctx: dict) -> dict:
     day. Numeric conditions the investor cares about still bust the cache via
     the rule state the moment a rule fires or clears.
     """
-    # market_cap and free_cashflow_yield move with the share price daily
-    fundamentals = {
-        k: v
-        for k, v in ctx["fundamentals"].items()
-        if k not in ("market_cap", "total_revenue", "free_cashflow_yield")
-    }
+    fundamentals = {k: v for k, v in ctx["fundamentals"].items() if k not in _PRICE_DRIVEN_FUNDAMENTALS}
     rule_eval = ctx["thesis_rule_eval"]
-    macro = ctx["macro"]
-    fg = macro.get("fear_greed_index")
-    vix = macro.get("vix")
     return {
         "context_version": _CONTEXT_VERSION,
         "ticker": ctx["ticker"],
@@ -467,6 +516,7 @@ def _slow_inputs(ctx: dict) -> dict:
             "allocation_status": rule_eval["allocation_status"],
         },
         "fundamentals": fundamentals,
+        "trends": ctx["trends"],
         "recent_earnings": [
             {
                 "date": r["date"],
@@ -475,12 +525,8 @@ def _slow_inputs(ctx: dict) -> dict:
             }
             for r in ctx["recent_earnings"]
         ],
-        # Regime buckets, not raw prints — the contrarian reweight reacts to
-        # regime shifts (fear/neutral/greed, calm/elevated vol), not daily wiggles.
-        "macro_regime": {
-            "fear_greed": None if fg is None else ("fear" if fg <= 40 else "greed" if fg >= 60 else "neutral"),
-            "vix_elevated": None if vix is None else bool(vix >= 25),
-        },
+        # The regime, not raw prints: the contrarian reweight reacts to shifts, not daily wiggles.
+        "macro_regime": ctx["macro_regime"],
     }
 
 
@@ -492,7 +538,10 @@ def hash_context(ctx: dict) -> str:
 
 
 def generate_assessment(ctx: dict, *, ticker: str) -> dict[str, Any] | None:
-    """Run Gemini for one instrument context. Returns parsed payload or None."""
+    """Run Gemini for one instrument context.
+
+    Returns the parsed payload plus `model`, the one that answered, and `prompt_version`; None on failure.
+    """
     if not GEMINI_API_KEY:
         logger.error("GEMINI_API_KEY is not set in config.py or environment variables")
         return None
@@ -501,38 +550,41 @@ def generate_assessment(ctx: dict, *, ticker: str) -> dict[str, Any] | None:
         client = _get_genai_client()
         prompt = _PROMPT_HEADER.format(ticker=ticker) + "\n" + json.dumps(ctx, indent=2, default=str)
 
-        def _generate(temperature: float) -> str:
+        def _generate() -> types.GenerateContentResponse:
             return client.models.generate_content(
-                model=MODEL,
+                model=GEMINI_MODEL,
                 contents=prompt,
                 config={
-                    "temperature": temperature,
                     "max_output_tokens": MAX_OUTPUT_TOKENS,
                     "response_mime_type": "application/json",
                     "response_json_schema": PositionAssessmentSchema.model_json_schema(),
                 },
-            ).text
+            )
 
+        response = _generate()
         try:
-            raw = _generate(TEMPERATURE)
-            result_dict = json.loads(raw)
+            result_dict = json.loads(response.text)
         except json.JSONDecodeError as e:
             # Structured output occasionally comes back malformed; one regeneration
             # usually fixes it. A second failure falls to the outer handler and the
             # nightly hash gate retries the instrument tomorrow.
             logger.warning("%s: invalid JSON from Gemini (%s) — retrying once", ticker, e)
-            raw = _generate(RETRY_TEMPERATURE)
-            result_dict = json.loads(raw)
+            response = _generate()
+            result_dict = json.loads(response.text)
 
         # A NUL blocks the insert, but it also marks a degenerate sample — repair
         # it to save the row, and log so the rate stays visible.
-        if "\\u0000" in raw:
+        if "\\u0000" in response.text:
             logger.warning("%s: stripped NUL escape from Gemini output", ticker)
 
         validated = PositionAssessmentSchema.model_validate(
             strip_nuls(undo_double_escapes(result_dict))
         )
-        return validated.model_dump()
+        return {
+            **validated.model_dump(),
+            "model": response.model_version or GEMINI_MODEL,
+            "prompt_version": _CONTEXT_VERSION,
+        }
 
     except Exception as e:
         logger.error("Error generating assessment for %s: %s", ticker, e, exc_info=True)

@@ -86,3 +86,21 @@ test('unticking every stock also ends the view of only the selected ones', async
   fireEvent.click(tick('Visa'));
   expect(screen.getByText('Microsoft')).toBeInTheDocument();
 });
+
+test('the Review column keeps the confirmed action and names the one still waiting', async () => {
+  const reviewed = { review_action: 'hold', review_confidence: 0.8, review_headline: 'Hold: thesis intact' };
+  portfolioAPI.getCurrentHoldings.mockResolvedValue({
+    holdings: [
+      holding('NVDA', 'Nvidia', { ...reviewed, review_pending_action: 'add', review_pending_headline: 'Add: cheap' }),
+      holding('MSFT', 'Microsoft', { ...reviewed, review_pending_action: null }),
+    ],
+    rule_recommendations: { buy: [], sell: [] },
+  });
+  const { container } = render(<Holdings />);
+  await screen.findByText('Nvidia');
+  const badge = (name) => screen.getByText(name).closest('tr').querySelector('.review-badge');
+  expect(container.querySelectorAll('.review-badge')).toHaveLength(2);
+  expect(badge('Nvidia')).toHaveTextContent(/^Hold$/);
+  expect(badge('Nvidia').title).toMatch(/Newest review says Add, waiting for a second to agree: Add: cheap/);
+  expect(badge('Microsoft').title).not.toMatch(/Newest review/);
+});

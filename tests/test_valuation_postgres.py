@@ -11,7 +11,15 @@ from backend.utils.dcf import _compute_dcf_full
 from backend.views import chart as chart_view
 from backend.views import instrument as detail_view
 from backend.views import portfolio as holdings_view
-from models import EarningsReport, FeaturesDaily, HoldingDaily, Instrument, InstrumentYahoo, SecCompanyFacts
+from models import (
+    EarningsReport,
+    FeaturesDaily,
+    HoldingDaily,
+    Instrument,
+    InstrumentYahoo,
+    PositionReview,
+    SecCompanyFacts,
+)
 from postgres_helpers import postgres_database
 from scripts.update_features import _row_from_holding
 
@@ -82,6 +90,12 @@ def test_shared_valuation_reaches_detail_holdings_and_features(monkeypatch):
                     session.add(HoldingDaily(instrument_id=id_, date=date.today(), quantity=1,
                                              avg_price=10, current_price=10, ppl=0, fx_ppl=0,
                                              updated_at=datetime(2026, 10, 12)))
+                    for day, action in ((1, "hold"), (2, "add" if symbol == "ASML" else "hold")):
+                        session.add(PositionReview(instrument_id=id_, model=f"model {day}", inputs_hash="", summary="",
+                                                   created_at=datetime(2026, 10, day), payload={
+                                                       "position_action": action, "thesis_status": "intact",
+                                                       "signal_strength": "low", "confidence": 0.8,
+                                                       "headline": f"Reason {day}"}))
 
             async with factory() as session:
                 holdings = (await holdings_view.build_portfolio(session, show_all=True))["holdings"]
@@ -111,6 +125,15 @@ def test_shared_valuation_reaches_detail_holdings_and_features(monkeypatch):
                     # ASML is scored on March while September's results are out; PBR's have been read.
                     unread = date(2026, 9, 30) if symbol == "ASML" else None
                     assert detail["earnings_newer_quarter"] == holding["earnings_newer_quarter"] == unread
+                    # ASML's newest review says add, which nothing has confirmed yet.
+                    pending, day = ("add", 1) if symbol == "ASML" else (None, 2)
+                    review = detail["position_review"]
+                    assert review["position_action"] == holding["review_action"] == "hold"
+                    assert review["pending_action"] == holding["review_pending_action"] == pending
+                    assert review["pending_at"] == (pending and "2026-10-02")
+                    assert review["pending_headline"] == holding["review_pending_headline"] == (pending and "Reason 2")
+                    assert review["reviewed_at"] == holding["reviewed_at"] == f"2026-10-0{day}"
+                    assert review["model"] == f"model {day}"
                     for row in (detail, holding):
                         # A profit, and a better return on the same assets; the other checks lack data.
                         assert row["f_score"] == 2 and set(row["f_score_details"].values()) == {True, None}

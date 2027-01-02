@@ -16,6 +16,7 @@ from backend.utils.fcf import trailing_fcf
 from backend.utils.form13f import _get_form13f_for_instruments, estimated_holder_flow
 from backend.utils.pe_history import basis_matches, harmonic_mean_pe, pe_series, trailing_points
 from backend.utils.piotroski import get_piotroski_f_score
+from backend.utils.review_history import shown_reviews
 from backend.utils.statement_trends import newer_quarter, operating_margin
 from backend.utils.valuation import net_margin, peg_ratio, valuation_metrics
 from backend.utils.roic import get_roic, roic_year
@@ -30,7 +31,6 @@ from models import (
     HoldingDaily,
     Instrument,
     InstrumentMetricsDaily,
-    PositionReview,
     PricesDaily,
     TradeSuggestion,
     TransactionAction,
@@ -425,17 +425,18 @@ async def get_instrument(
     current_price = fundamentals.get("currentPrice")
     dcf_diff: float | None = (dcf_price / current_price - 1) if (dcf_price and current_price) else None
 
-    review_row = (
-        await session.execute(
-            select(PositionReview)
-            .where(PositionReview.instrument_id == instrument.id)
-            .order_by(PositionReview.created_at.desc())
-            .limit(1)
-        )
-    ).scalar_one_or_none()
+    review, unconfirmed = (await shown_reviews(session, [instrument.id])).get(instrument.id, (None, None))
     position_review = (
-        {**review_row.payload, "reviewed_at": review_row.created_at.date().isoformat(), "model": review_row.model}
-        if review_row
+        {
+            **review.payload,
+            "reviewed_at": review.created_at.date().isoformat(),
+            "model": review.model,
+            # A newer action that a second review has yet to confirm.
+            "pending_action": unconfirmed.payload["position_action"] if unconfirmed else None,
+            "pending_at": unconfirmed.created_at.date().isoformat() if unconfirmed else None,
+            "pending_headline": unconfirmed.payload["headline"] if unconfirmed else None,
+        }
+        if review
         else None
     )
 

@@ -28,6 +28,7 @@ from utils.market_data import (
     market_http_session,
 )
 from backend.utils.piotroski import get_piotroski_f_score
+from backend.utils.review_history import shown_reviews
 from backend.utils.roic import get_roic, get_roic_history, get_roic_ttm_series
 from backend.utils.statement_trends import (
     eps_next_quarter_growth,
@@ -59,7 +60,6 @@ from models import (
     InstrumentThesisTypedDict,
     InstrumentYahoo,
     PortfolioDaily,
-    PositionReview,
     PricesDaily,
     TransactionAction,
     TransactionHistory,
@@ -267,41 +267,24 @@ async def _get_earnings_signals(session: AsyncSession, items: list) -> dict[int,
 async def _get_position_reviews(session: AsyncSession, inst_ids: list[int]) -> dict[int, dict]:
     """
     Returns { instrument_id: { review_action, review_thesis_status,
-                               review_signal_strength, review_confidence, reviewed_at } }
-    from the most recent PositionReview per instrument.
-    """
-    if not inst_ids:
-        return {}
+                               review_signal_strength, review_confidence, review_headline,
+                               reviewed_at, review_pending_action, review_pending_headline } }
 
-    latest_sq = (
-        select(
-            PositionReview.instrument_id,
-            func.max(PositionReview.created_at).label("max_created"),
-        )
-        .where(PositionReview.instrument_id.in_(inst_ids))
-        .group_by(PositionReview.instrument_id)
-        .subquery()
-    )
-    rows = await session.execute(
-        select(PositionReview.instrument_id, PositionReview.payload, PositionReview.created_at).join(
-            latest_sq,
-            and_(
-                PositionReview.instrument_id == latest_sq.c.instrument_id,
-                PositionReview.created_at == latest_sq.c.max_created,
-            ),
-        )
-    )
+    The pending pair is a newer action that a second review has yet to confirm.
+    """
     return {
         inst_id: {
-            "review_action": payload["position_action"],
-            "review_thesis_status": payload["thesis_status"],
-            "review_signal_strength": payload["signal_strength"],
-            "review_confidence": payload["confidence"],
+            "review_action": review.payload["position_action"],
+            "review_thesis_status": review.payload["thesis_status"],
+            "review_signal_strength": review.payload["signal_strength"],
+            "review_confidence": review.payload["confidence"],
             # .get: rows generated before the headline field was added lack it
-            "review_headline": payload.get("headline"),
-            "reviewed_at": created_at.date().isoformat(),
+            "review_headline": review.payload.get("headline"),
+            "reviewed_at": review.created_at.date().isoformat(),
+            "review_pending_action": unconfirmed.payload["position_action"] if unconfirmed else None,
+            "review_pending_headline": unconfirmed.payload["headline"] if unconfirmed else None,
         }
-        for inst_id, payload, created_at in rows.all()
+        for inst_id, (review, unconfirmed) in (await shown_reviews(session, inst_ids)).items()
     }
 
 
@@ -598,6 +581,8 @@ async def build_portfolio(session: AsyncSession, show_all: bool = False) -> dict
                         "review_confidence": None,
                         "review_headline": None,
                         "reviewed_at": None,
+                        "review_pending_action": None,
+                        "review_pending_headline": None,
                     }
                 ),
             }

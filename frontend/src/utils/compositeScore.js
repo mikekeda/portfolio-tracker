@@ -110,9 +110,8 @@ export function computeComposite(h) {
   const max = h.screener_score_max ?? SCREENER_NORMALIZER;
   const screenerRaw = h.screener_score != null ? Math.min(1, h.screener_score / max) : null;
 
-  // buy and consider sit close together because forward returns don't separate
-  // them; avoid is 0 because it does predict underperformance.
-  const SIGNAL_VALUES = { buy: 0.95, consider: 0.90, hold: 0.40, avoid: 0.0 };
+  // consider is mixed evidence and hold an unchanged thesis: neither beats the other.
+  const SIGNAL_VALUES = { buy: 0.95, consider: 0.50, hold: 0.50, avoid: 0.0 };
   const CONV_MULT    = { high: 1.05, medium: 1.0, low: 0.95 };
   let signalRaw = h.earnings_signal ? (SIGNAL_VALUES[h.earnings_signal] ?? null) : null;
   if (signalRaw != null && h.earnings_conviction) {

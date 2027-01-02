@@ -26,6 +26,7 @@ import {
   earningsAgeDecay,
   earningsReportAgeMonths,
 } from '../utils/compositeScore';
+import { reviewActionLabel } from '../utils/reportFormatting';
 import './Holdings.css';
 
 const POSITION_ONLY_COLUMN_IDS = ['portfolio_pct', 'market_value', 'profit', 'return_pct'];
@@ -1346,9 +1347,7 @@ const Holdings = () => {
           const action = info.getValue();
           if (!action) return <span className="review-cell" />;
           const row = info.row.original;
-          const label = action === 'no_action'
-            ? 'No action'
-            : action.charAt(0).toUpperCase() + action.slice(1);
+          const label = reviewActionLabel(action);
           const status = row.review_thesis_status;
           const tip = [
             `${label}${row.review_confidence != null ? ` · ${Math.round(row.review_confidence * 100)}% confidence` : ''}`,
@@ -1358,6 +1357,9 @@ const Holdings = () => {
               row.review_signal_strength ? `Strength: ${row.review_signal_strength}` : null,
               row.reviewed_at ? `Reviewed: ${row.reviewed_at}` : null,
             ].filter(Boolean).join(' · '),
+            row.review_pending_action
+              ? `Newest review says ${reviewActionLabel(row.review_pending_action)}, waiting for a second to agree: ${row.review_pending_headline}`
+              : null,
           ].filter(Boolean).join('\n');
           return (
             <span className={`review-badge rv-${action}`} title={tip}>

@@ -1119,6 +1119,12 @@
   color: #212529;
 }
 
+.review-pending {
+  margin: -8px 0 14px;
+  font-size: 0.85rem;
+  color: #6c757d;
+}
+
 .review-triggers {
   margin-bottom: 14px;
 }

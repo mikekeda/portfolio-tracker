@@ -1,5 +1,5 @@
 import React, {useEffect, useMemo, useRef, useState} from 'react';
-import { markdownToHtml, formatGuidance, selectGuidance } from '../utils/reportFormatting';
+import { markdownToHtml, formatGuidance, reviewActionLabel, selectGuidance } from '../utils/reportFormatting';
 import { holderFlow } from '../utils/form13f';
 import { describeFScore } from '../utils/fScore';
 import PropTypes from 'prop-types';
@@ -2542,9 +2542,6 @@ const Stock = () => {
         {/* Position Review Section (LLM thesis review) */}
         {data?.position_review && (() => {
           const rv = data.position_review;
-          const label = rv.position_action === 'no_action'
-            ? 'No action'
-            : rv.position_action.charAt(0).toUpperCase() + rv.position_action.slice(1);
           const ageDays = rv.reviewed_at
             ? Math.floor((Date.now() - new Date(rv.reviewed_at + 'T00:00:00').getTime()) / 86400000)
             : null;
@@ -2567,11 +2564,17 @@ const Stock = () => {
                   className={`review-badge rv-${rv.position_action}`}
                   style={isStale ? { opacity: 0.5 } : undefined}
                 >
-                  {label}
+                  {reviewActionLabel(rv.position_action)}
                 </span>
               </div>
 
               {rv.headline && <p className="review-headline">{rv.headline}</p>}
+              {rv.pending_action && (
+                <p className="review-pending">
+                  The newest review ({rv.pending_at}) says {reviewActionLabel(rv.pending_action)}, which will show here
+                  once a second review agrees. Its reason: “{rv.pending_headline}”
+                </p>
+              )}
 
               <div className="earnings-metric-cards">
                 <div className={`earnings-metric-card emc-${rv.thesis_status === 'intact' ? 'beat' : rv.thesis_status === 'broken' ? 'miss' : 'inline'}`}>

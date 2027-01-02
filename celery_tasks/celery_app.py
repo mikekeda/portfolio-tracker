@@ -169,7 +169,7 @@ app.conf.beat_schedule = {
     # (PE 2:00, pies 3:00, earnings 4:00/4:30, transactions 5:00) so reviews see
     # the freshest inputs. Hash-gated — quiet days cost zero LLM calls; a review
     # regenerates only when thesis, rule/band state, fundamentals, latest
-    # earnings, or the macro regime changed.
+    # earnings, or the macro regime changed, or to confirm a changed action.
     "run_position_reviews_nightly": {
         "task": "celery_tasks.tasks.run_position_reviews_task",
         "schedule": crontab(minute=0, hour=6),

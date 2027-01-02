@@ -81,10 +81,11 @@ describe('screener component', () => {
 });
 
 describe('earnings signal', () => {
-  test('buy and consider sit close together — forward returns do not separate them', () => {
-    const buy = computeComposite({ ...NVDA, earnings_signal: 'buy', earnings_conviction: 'medium' });
-    const consider = computeComposite({ ...NVDA, earnings_signal: 'consider', earnings_conviction: 'medium' });
-    expect(buy - consider).toBeCloseTo(0.1, 1);
+  test.each(['high', 'medium', 'low'])('mixed evidence scores the same as an unchanged thesis, below any buy (%s conviction)', (conviction) => {
+    const score = (signal, c = conviction) => computeComposite({ ...NVDA, earnings_signal: signal, earnings_conviction: c });
+    expect(score('consider')).toBe(score('hold'));
+    expect(score('buy', 'low')).toBeGreaterThan(score('consider'));
+    expect(score('hold')).toBeGreaterThan(score('avoid'));
   });
 
   test('avoid is a real alarm, not a mild penalty', () => {
@@ -99,12 +100,6 @@ describe('earnings signal', () => {
     const low = computeComposite({ ...NVDA, earnings_conviction: 'low' });
     expect(high).toBeGreaterThan(medium);
     expect(medium).toBeGreaterThan(low);
-  });
-
-  test('high-conviction consider outranks low-conviction buy (accepted inversion)', () => {
-    const considerHigh = computeComposite({ ...NVDA, earnings_signal: 'consider', earnings_conviction: 'high' });
-    const buyLow = computeComposite({ ...NVDA, earnings_signal: 'buy', earnings_conviction: 'low' });
-    expect(considerHigh).toBeGreaterThan(buyLow);
   });
 
   test('an unrecognised signal reweights out rather than scoring zero', () => {

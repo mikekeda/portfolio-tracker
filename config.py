@@ -73,6 +73,9 @@ API_TOKEN = get_env_var("API_TOKEN")
 DOMAIN = get_env_var("DOMAIN", "http://localhost:3000")
 FRED_API_KEY = get_env_var("FRED_API_KEY")
 GEMINI_API_KEY = get_env_var("GEMINI_API_KEY")
+# Google redirects a retired model to the next one without an error; check the list now and then:
+# https://aistudio.google.com/docs/deprecations
+GEMINI_MODEL = "gemini-3.6-flash"
 
 # SEC EDGAR requires User-Agent in the form "Company Name email@example.com".
 # Same default used by earnings / 13F; optional T212_SEC_USER_AGENT override.

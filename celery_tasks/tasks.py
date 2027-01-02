@@ -134,8 +134,9 @@ def run_position_reviews_task():
     """Generate LLM position reviews for held instruments with a thesis.
 
     Hash-gated: a review regenerates only when its slow-moving inputs changed
-    (thesis, rule/band state, fundamentals, latest earnings, macro regime) —
-    quiet days cost zero LLM calls. See scripts/run_position_review.py.
+    (thesis, rule/band state, fundamentals, latest earnings, macro regime), or
+    when its last run changed the action and a second review has to confirm it.
+    Quiet days cost zero LLM calls. See scripts/run_position_review.py.
     """
     _run_async_db_job(run_position_reviews())
 

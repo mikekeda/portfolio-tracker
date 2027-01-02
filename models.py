@@ -814,7 +814,7 @@ class PositionReview(Base):
     model: Mapped[str] = mapped_column(String(50), nullable=False)
     # sha256 of the rounded context JSON — identical inputs skip regeneration
     inputs_hash: Mapped[str] = mapped_column(String(64), nullable=False)
-    # Full validated PositionAssessmentSchema output
+    # Full validated PositionAssessmentSchema output, plus prompt_version
     payload: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
     summary: Mapped[str] = mapped_column(Text, nullable=False)
 

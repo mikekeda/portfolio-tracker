@@ -9,7 +9,7 @@ Provides:
 - HTML → plain-text extraction (`extract_text_from_html`)
 - LLM analysis (`summarize_with_llm`) with prompt variants per report type
   (US 10-Q/10-K/20-F/40-F/6-K, UK RNS interim/final/preliminary/annual/trading)
-- File-cache helpers and disk-layout constants (`DATA_DIR`, `MODEL`,
+- File-cache helpers and disk-layout constants (`DATA_DIR`,
   `_check_file_exists_for_date`).
 
 This module is import-only — it does not touch the database. Callers own
@@ -27,7 +27,7 @@ from google.genai import types
 from pydantic import BaseModel, Field, field_validator
 
 from backend.utils.llm_json import undo_double_escapes
-from config import GEMINI_API_KEY, logger
+from config import GEMINI_API_KEY, GEMINI_MODEL, logger
 
 # Silence verbose third-party SDK loggers (AFC status, HTTP request lines).
 # Note: google-genai uses "google_genai" (underscore) as its logger namespace.
@@ -35,11 +35,9 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("google_genai").setLevel(logging.WARNING)
 
 DATA_DIR = Path("data/filings")
-# GA model — the gemini-3-flash-preview line graduated as 3.5 Flash; preview
-# endpoints get retired without notice, so pin the stable id.
-MODEL = "gemini-3.5-flash"
-# Near-deterministic output: extraction and scoring should not vary run-to-run.
-TEMPERATURE = 0.1
+# Stored with every report so verdicts can be compared like with like; bump it
+# when a change to the prompt or schema can move them.
+PROMPT_VERSION = 3
 
 # Report type discriminator persisted in EarningsReport.metrics["report_type"]
 ReportType = Literal[
@@ -450,6 +448,16 @@ def _regional_notes_for(report_type: str) -> str:
     return _REGIONAL_NOTES_US
 
 
+def _parse_response(response: types.GenerateContentResponse) -> dict[str, Any]:
+    """The validated metrics, with the model that answered and the prompt version."""
+    metrics = EarningsReportMetrics.model_validate(undo_double_escapes(json.loads(response.text)))
+    return {
+        **metrics.model_dump(),
+        "model": response.model_version or GEMINI_MODEL,
+        "prompt_version": PROMPT_VERSION,
+    }
+
+
 def summarize_with_llm(
     text: str,
     ticker: str,
@@ -469,7 +477,8 @@ def summarize_with_llm(
         previous: For a trading update, the date and investment assessment of the
             report before it; the update is then judged against that verdict.
 
-    Returns dict with structured metrics plus `summary`, or None on API error.
+    Returns dict with structured metrics plus `summary`, `model` and `prompt_version`,
+    or None on API error.
     Caller is expected to inspect `result["is_earnings_report"]` and skip
     persistence when False.
     """
@@ -503,18 +512,15 @@ def summarize_with_llm(
         )
 
         response = client.models.generate_content(
-            model=MODEL,
+            model=GEMINI_MODEL,
             contents=prompt,
             config={
-                "temperature": TEMPERATURE,
                 "response_mime_type": "application/json",
                 "response_json_schema": EarningsReportMetrics.model_json_schema(),
             },
         )
 
-        result_dict = undo_double_escapes(json.loads(response.text))
-        validated_result = EarningsReportMetrics.model_validate(result_dict)
-        return validated_result.model_dump()
+        return _parse_response(response)
 
     except Exception as e:
         logger.error("Error calling Gemini API: %s", e, exc_info=True)
@@ -567,21 +573,18 @@ def summarize_pdf_with_llm(
         )
 
         response = client.models.generate_content(
-            model=MODEL,
+            model=GEMINI_MODEL,
             contents=[
                 types.Part.from_bytes(data=pdf_bytes, mime_type="application/pdf"),
                 prompt,
             ],
             config={
-                "temperature": TEMPERATURE,
                 "response_mime_type": "application/json",
                 "response_json_schema": EarningsReportMetrics.model_json_schema(),
             },
         )
 
-        result_dict = undo_double_escapes(json.loads(response.text))
-        validated_result = EarningsReportMetrics.model_validate(result_dict)
-        return validated_result.model_dump()
+        return _parse_response(response)
 
     except Exception as e:
         logger.error("Error calling Gemini API: %s", e, exc_info=True)

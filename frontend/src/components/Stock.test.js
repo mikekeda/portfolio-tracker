@@ -203,3 +203,22 @@ test.each([
   expect(container.querySelector('.earnings-panel-dates').textContent).toBe(dates);
   expect(container.querySelector('.earnings-tab')).toHaveAttribute('title', hover);
 });
+
+const review = {
+  position_action: 'hold', signal_strength: 'medium', thesis_status: 'intact', confidence: 0.8,
+  quality_trajectory: { roic_trend: 'stable', margin_trend: 'stable' }, trigger_evaluations: [],
+  headline: 'Hold: thesis intact', rationale: 'Steady', reviewed_at: '2026-12-30', model: 'gemini-3.6-flash',
+};
+
+test.each([
+  ['add', '2027-01-02', /newest review \(2027-01-02\) says Add, which will show here once a second review agrees\. Its reason: “Add: cheap”/],
+  [null, null, null],
+])('a new action waits for a second review (pending: %s)', async (action, day, note) => {
+  const data = { ...payload(true), position_review: { ...review, pending_action: action, pending_at: day, pending_headline: action && 'Add: cheap' } };
+  portfolioAPI.getInstrument.mockResolvedValue(data);
+  render(<Stock />);
+  const panel = (await screen.findByRole('heading', { name: 'Position Review' })).closest('.panel');
+  expect(panel.querySelector('.review-badge')).toHaveTextContent(/^Hold$/);
+  if (note) expect(panel).toHaveTextContent(note);
+  else expect(panel).not.toHaveTextContent(/second review/);
+});

@@ -1,5 +1,6 @@
 """UK results are read from Investegate pages, whose layout is outside our control."""
 
+import json
 from datetime import date, timedelta
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -149,6 +150,22 @@ def test_a_trading_update_is_judged_against_the_verdict_before_it(monkeypatch):
     assert "report (2026-08-20) was rated avoid, medium conviction: Month {8}" in prompts["JD.L"]
     # Full results are judged on their own figures.
     assert "previous report" not in prompts["BA.L"] + prompts["NEW.L"]
+
+
+@pytest.mark.parametrize("read_report", [common.summarize_with_llm, common.summarize_pdf_with_llm])
+@pytest.mark.parametrize("answered", ["gemini-3.6-flash-001", None])
+def test_a_report_keeps_the_model_that_answered_and_the_prompt_version(monkeypatch, read_report, answered):
+    client = Mock()
+    answer = {"guidance": {}, "summary": "Fine", "investment_assessment": {"recommendation": "hold", "conviction": "low"}}
+    client.models.generate_content.return_value = SimpleNamespace(text=json.dumps(answer), model_version=answered)
+    monkeypatch.setattr(common, "GEMINI_API_KEY", "test")
+    monkeypatch.setattr(common, "_get_genai_client", lambda: client)
+    result = read_report(b"%PDF" if read_report is common.summarize_pdf_with_llm else RESULTS, "BA.L", "PR", "2026-06-30")
+    assert result["investment_assessment"]["recommendation"] == "hold"
+    assert result["model"] == (answered or common.GEMINI_MODEL)
+    assert result["prompt_version"] == common.PROMPT_VERSION
+    sent = client.models.generate_content.call_args.kwargs
+    assert sent["model"] == common.GEMINI_MODEL and "temperature" not in sent["config"]
 
 
 def test_what_the_model_rejects_is_skipped_and_never_sent_again(monkeypatch, tmp_path):
