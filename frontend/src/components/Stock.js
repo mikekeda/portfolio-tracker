@@ -2545,7 +2545,8 @@ const Stock = () => {
           const ageDays = rv.reviewed_at
             ? Math.floor((Date.now() - new Date(rv.reviewed_at + 'T00:00:00').getTime()) / 86400000)
             : null;
-          const isStale = ageDays != null && ageDays > 30;
+          // A review repeats only when something changes, so only one older than a quarter is suspect.
+          const isStale = ageDays != null && ageDays > 90;
           const qt = rv.quality_trajectory || {};
           const triggers = rv.trigger_evaluations || [];
           return (

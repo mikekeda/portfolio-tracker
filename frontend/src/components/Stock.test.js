@@ -222,3 +222,11 @@ test.each([
   if (note) expect(panel).toHaveTextContent(note);
   else expect(panel).not.toHaveTextContent(/second review/);
 });
+
+test.each([['2027-03-03', '90d ago · gemini'], ['2027-03-02', '91d ago · stale']])('a review from %s shows "%s" on 1 June', async (day, age) => {
+  jest.useFakeTimers('modern').setSystemTime(new Date('2027-06-01T12:00:00'));
+  portfolioAPI.getInstrument.mockResolvedValue({ ...payload(true), position_review: { ...review, reviewed_at: day } });
+  render(<Stock />);
+  const panel = (await screen.findByRole('heading', { name: 'Position Review' })).closest('.panel');
+  expect(panel).toHaveTextContent(age);
+});

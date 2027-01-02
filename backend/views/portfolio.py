@@ -278,8 +278,7 @@ async def _get_position_reviews(session: AsyncSession, inst_ids: list[int]) -> d
             "review_thesis_status": review.payload["thesis_status"],
             "review_signal_strength": review.payload["signal_strength"],
             "review_confidence": review.payload["confidence"],
-            # .get: rows generated before the headline field was added lack it
-            "review_headline": review.payload.get("headline"),
+            "review_headline": review.payload["headline"],
             "reviewed_at": review.created_at.date().isoformat(),
             "review_pending_action": unconfirmed.payload["position_action"] if unconfirmed else None,
             "review_pending_headline": unconfirmed.payload["headline"] if unconfirmed else None,

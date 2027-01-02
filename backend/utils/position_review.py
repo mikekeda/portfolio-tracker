@@ -510,7 +510,7 @@ def _slow_inputs(ctx: dict) -> dict:
         "tags": sorted(ctx["tags"]),
         "thesis": ctx["thesis"],
         "rule_state": {
-            # descriptions only: eval reason strings embed live prices/percentages
+            # Not allocation_reason: its text holds the live weight.
             "buy_rules_met": sorted(r["description"] for r in rule_eval["buy_rules_met"]),
             "sell_rules_met": sorted(r["description"] for r in rule_eval["sell_rules_met"]),
             "allocation_status": rule_eval["allocation_status"],
