@@ -9,7 +9,7 @@ from sqlalchemy.orm import aliased
 
 from models import PositionReview
 
-# Action runs are short, so the last agreeing pair is always well inside this.
+# A new action is asked about again the next night, so two that agree are never far back.
 RECENT_REVIEWS = 10
 
 

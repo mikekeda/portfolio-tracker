@@ -1,6 +1,8 @@
 """The nightly review job asks again only when it should, and both pages show what it settled on."""
 
 import asyncio
+import threading
+import time
 from datetime import date, datetime
 from unittest.mock import AsyncMock
 
@@ -30,6 +32,14 @@ HOLDING = {
 }
 
 
+NOW = datetime(2026, 12, 1)
+
+
+def instrument(id_, symbol):
+    names = {"t212_code": f"{symbol}_US_EQ", "yahoo_symbol": symbol, "name": symbol}
+    return Instrument(id=id_, currency="USD", thesis=THESIS, created_at=NOW, updated_at=NOW, **names)
+
+
 def test_a_changed_action_is_checked_the_next_night_and_then_shown(monkeypatch):
     held, answers, asked = dict(HOLDING), [], []
     monkeypatch.setattr(review_history, "RECENT_REVIEWS", 3)  # fewer than the test stores
@@ -55,23 +65,11 @@ def test_a_changed_action_is_checked_the_next_night_and_then_shown(monkeypatch):
         async with postgres_database() as factory:
             monkeypatch.setattr(job, "get_session", factory)
             async with factory.begin() as session:
-                now = datetime(2026, 12, 1)
-                session.add(
-                    Instrument(
-                        id=1,
-                        t212_code="ACME_US_EQ",
-                        yahoo_symbol="ACME",
-                        name="Acme",
-                        currency="USD",
-                        thesis=THESIS,
-                        created_at=now,
-                        updated_at=now,
-                    )
-                )
+                session.add(instrument(1, "ACME"))
                 # Fear & Greed fell from greed to 38, then rose to 44: still fear. Today's reading can change yet.
                 days = [date(2026, 12, day) for day in (1, 2, 3)] + [datetime.now(TIMEZONE).date()]
                 for day, reading in zip(days, (60.0, 38.0, 44.0, 80.0)):
-                    session.add(MarketMetricsDaily(date=day, fear_greed_index=reading, vix=18.0, updated_at=now))
+                    session.add(MarketMetricsDaily(date=day, fear_greed_index=reading, vix=18.0, updated_at=NOW))
 
             async def night(*new_answers, **moved):
                 """Run the job; return how often it asked, and what Holdings then shows."""
@@ -105,3 +103,39 @@ def test_a_changed_action_is_checked_the_next_night_and_then_shown(monkeypatch):
                 assert await holdings_view._get_position_reviews(session, [2]) == {}
 
     asyncio.run(check())
+
+
+def test_reviews_wait_for_gemini_together_and_fail_alone(monkeypatch):
+    symbols = ["BAD", "ONE", "NONE", "TWO"]
+    holdings = [HOLDING | {"yahoo_symbol": symbol} for symbol in symbols]
+    monkeypatch.setattr(job, "build_portfolio", AsyncMock(return_value={"holdings": holdings}))
+    monkeypatch.setattr(job, "PARALLEL_CALLS", 2)
+    together = threading.Barrier(2, timeout=10)  # breaks unless two wait at the same time
+    waiting, most = [], []
+
+    def answer(ctx, ticker):
+        waiting.append(ticker)
+        most.append(len(waiting))
+        together.wait()
+        time.sleep(0.1)  # long enough for a third to show up, if it were allowed to
+        waiting.remove(ticker)
+        # Postgres refuses a zero byte, so this one fails when it is saved.
+        rationale = "bad \x00" if ticker == "BAD" else ""
+        review = {"position_action": "hold", "thesis_status": "intact", "signal_strength": "low", "confidence": 0.8}
+        return None if ticker == "NONE" else review | {"rationale": rationale, "headline": ticker, "model": "m"}
+
+    monkeypatch.setattr(job, "generate_assessment", answer)
+
+    async def check():
+        async with postgres_database() as factory:
+            monkeypatch.setattr(job, "get_session", factory)
+            async with factory.begin() as session:
+                session.add_all(instrument(id_, symbol) for id_, symbol in enumerate(symbols, start=1))
+            await job.run_position_reviews()
+            async with factory() as session:
+                stored = await session.scalars(select(PositionReview))
+                # Each answer is saved for the stock it was asked about.
+                return {(symbols[review.instrument_id - 1], review.payload["headline"]) for review in stored}
+
+    assert asyncio.run(check()) == {("ONE", "ONE"), ("TWO", "TWO")}
+    assert max(most) == 2

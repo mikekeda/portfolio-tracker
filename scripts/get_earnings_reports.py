@@ -40,6 +40,7 @@ updates split and the global never-seen backlog.
 import argparse
 import re
 from datetime import date, timedelta
+from threading import Lock
 from time import perf_counter, sleep
 
 import requests
@@ -51,9 +52,11 @@ from config import SEC_USER_AGENT, logger
 from models import EarningsReport, HoldingDaily, Instrument, InstrumentYahoo
 from scripts._earnings_common import (
     DATA_DIR,
+    OUTCOME_FAILED,
+    OUTCOME_SAVED,
     PR_REPORT_TYPE,
-    _check_file_exists_for_date,
     extract_text_from_html,
+    read_in_parallel,
     summarize_with_llm,
 )
 from scripts.update_data import get_session
@@ -79,6 +82,21 @@ MAX_FILING_DOCUMENTS = 4
 # A cover page extracts to ~1 KB with no results in it, and saving one retires the
 # instrument for a quarter. Smallest genuine filing seen: TSM at 5.7 KB.
 MIN_FILING_CHARS = 3000
+# SEC blocks anyone who sends more than ten requests a second.
+SEC_PAUSE = 0.15
+_sec_turn = Lock()
+
+OUTCOME_UP_TO_DATE = "up-to-date"
+OUTCOME_NO_RESULTS = "no-results-filing"
+
+
+def _sec_get(url: str, headers: dict[str, str]) -> requests.Response:
+    """One request at a time, however many companies are being read. Raises on an error status."""
+    with _sec_turn:
+        sleep(SEC_PAUSE)
+        response = requests.get(url, headers=headers, timeout=30)
+    response.raise_for_status()
+    return response
 
 
 def get_filing_metadata_candidates(cik: str, form_types: tuple[str, ...], limit: int = 1) -> list[dict]:
@@ -94,8 +112,7 @@ def get_filing_metadata_candidates(cik: str, form_types: tuple[str, ...], limit:
     """
 
     url = SEC_SUBMISSIONS_URL.format(cik=cik)
-    response = requests.get(url, headers={"User-Agent": SEC_USER_AGENT}, timeout=30)
-    response.raise_for_status()
+    response = _sec_get(url, headers={"User-Agent": SEC_USER_AGENT})
     filings = response.json()["filings"]["recent"]
 
     candidates: list[dict] = []
@@ -145,8 +162,7 @@ def _accession_documents(cik: str, accession: str, primary_doc: str) -> list[str
     the substance is missed by fetching it alone. SEC's XBRL viewer fragments are
     excluded. Raises when the filing's index can't be read.
     """
-    response = requests.get(SEC_INDEX_URL.format(cik=cik, accession=accession), headers=HEADERS, timeout=30)
-    response.raise_for_status()
+    response = _sec_get(SEC_INDEX_URL.format(cik=cik, accession=accession), headers=HEADERS)
     items = response.json()["directory"]["item"]
 
     documents = [
@@ -193,8 +209,7 @@ def get_filing_html(cik: str, ticker: str, metadata: dict) -> str:
     parts = []
     for document in documents:
         url = SEC_ARCHIVES_URL.format(cik=cik, accession=accession, primary_document=document)
-        response = requests.get(url, headers=HEADERS, timeout=30)
-        response.raise_for_status()
+        response = _sec_get(url, headers=HEADERS)
         parts.append(response.content.decode("utf-8", errors="replace"))
     html_content = "\n".join(parts)
 
@@ -213,7 +228,7 @@ def _latest_yahoo_earnings_date(earnings: dict | None) -> str | None:
     return next((d for d in sorted(earnings.keys(), reverse=True) if d < today_iso), None)
 
 
-def get_earnings_report(ticker: str, cik: str, session, instrument_id: int):
+def get_earnings_report(ticker: str, cik: str, session, instrument_id: int) -> str:
     """
     Fetches, processes, and saves the latest SEC earnings filing for a given ticker.
 
@@ -221,21 +236,18 @@ def get_earnings_report(ticker: str, cik: str, session, instrument_id: int):
     1. Fetch filing metadata from SEC — one candidate for 10-Q/10-K filers, the
        newest FPI_SCAN_LIMIT candidates for foreign issuers (20-F/40-F/6-K).
     2. Canonical DB record exists for that report_date → done (already analysed).
-    3. HTML cached on disk for that report_date → regenerate summary from cache
-       (post-table-truncation scenario: re-run LLM without re-downloading).
-    4. Neither DB nor cache → download from SEC and analyse.
-    5. LLM flags a non-results document (governance 6-K) → persist a marker file
+    3. Take the filing from disk if an earlier run kept it, else download it.
+    4. LLM flags a non-results document (governance 6-K) → persist a marker file
        and move on to the next candidate.
-    6. Save. PR placeholders within ±PR_SUPERSEDE_WINDOW of the period are
+    5. Save. PR placeholders within ±PR_SUPERSEDE_WINDOW of the period are
        superseded, carrying their guidance/consensus over as pr_* metrics.
 
     Scope note: only the newest results filing is processed. If older filings
     were never processed (common after an instrument just became eligible),
     they are NOT backfilled here — see the module docstring.
 
-    Note: we intentionally do NOT compare the SEC report_date to the Yahoo announcement
-    date. Those are different things (period end vs. announcement day) and comparing them
-    caused legitimate new filings to be skipped.
+    Returns one of the ``OUTCOME_*`` tags. A failed download or analysis ends the search:
+    an older filing must not pass for the newest.
     """
 
     # 1. Filing metadata, newest first
@@ -243,7 +255,7 @@ def get_earnings_report(ticker: str, cik: str, session, instrument_id: int):
 
     if not candidates:
         logger.info("No recent filings (10-Q/10-K/20-F/40-F/6-K) found for %s CIK %s", ticker, cik)
-        return None
+        return OUTCOME_NO_RESULTS
 
     for metadata in candidates:
         report_date = metadata["reportDate"]
@@ -253,10 +265,9 @@ def get_earnings_report(ticker: str, cik: str, session, instrument_id: int):
         # 2. DB check — done if a canonical row already exists. PR placeholders are
         # matched in a window because they are keyed on the press release's stated
         # period end, which can sit a few days off the SEC reportDate (AAPL fiscal
-        # Q2 2026: 03-28 vs 03-31). They are superseded at save time (step 6), not
-        # here: deleting them now would leak an uncommitted delete into the shared
-        # session when the download/LLM step bails. Legacy rows (pre-cce2a1f3)
-        # lack report_type → treated as canonical and kept as-is.
+        # Q2 2026: 03-28 vs 03-31). They are deleted only when the filing is saved:
+        # the session commits even when the analysis fails. Legacy rows
+        # (pre-cce2a1f3) lack report_type → treated as canonical and kept as-is.
         window_rows = (
             session.execute(
                 select(EarningsReport).filter(
@@ -271,7 +282,7 @@ def get_earnings_report(ticker: str, cik: str, session, instrument_id: int):
         canonical = next((r for r in window_rows if r.date == period and r not in pr_placeholders), None)
         if canonical:
             logger.debug("[skip] %s already in DB (form %s, period %s)", ticker, form, report_date)
-            return canonical
+            return OUTCOME_UP_TO_DATE
 
         safe_form = form.replace("/", "_")
         # Sentinel persisting an LLM verdict that this filing is not a results
@@ -282,22 +293,14 @@ def get_earnings_report(ticker: str, cik: str, session, instrument_id: int):
             logger.debug("[skip] %s %s period %s — marked non-earnings on a previous run", ticker, form, report_date)
             continue
 
-        # 3. Check HTML cache
-        html_cached = _check_file_exists_for_date(ticker, report_date, safe_form)
-
-        if html_cached:
-            logger.debug("[cache] %s %s period %s — regenerating summary (no download)", ticker, form, report_date)
-        else:
-            logger.debug("[download] %s %s period %s — fetching from SEC", ticker, form, report_date)
-
-        # 4. Get HTML (returns cached file if present, downloads otherwise)
+        # 3. Get HTML (returns cached file if present, downloads otherwise)
         try:
             html_content = get_filing_html(cik, ticker, metadata)
         except requests.RequestException as e:
             logger.warning("%s download failed: %s", ticker, e)
-            return None
+            return OUTCOME_FAILED
 
-        # 5. Extract text + LLM analysis
+        # 4. Extract text + LLM analysis
         text = extract_text_from_html(html_content)
         if len(text) < MIN_FILING_CHARS:
             logger.info(
@@ -310,11 +313,12 @@ def get_earnings_report(ticker: str, cik: str, session, instrument_id: int):
             )
             continue
 
+        session.commit()  # an answer can take minutes: keep no transaction open for it
         result = summarize_with_llm(text, ticker, report_type=form, period=report_date)
 
         if result is None:
             logger.warning("[error] LLM failed for %s %s — skipping DB save", ticker, report_date)
-            return None
+            return OUTCOME_FAILED
 
         if result.get("is_earnings_report") is False:
             nonearnings_marker.touch()
@@ -330,7 +334,7 @@ def get_earnings_report(ticker: str, cik: str, session, instrument_id: int):
             primary_document=metadata["primaryDocument"],
         )
 
-        # 6. Save — supersede PR placeholders, carrying over the forward-looking
+        # 5. Save — supersede PR placeholders, carrying over the forward-looking
         # fields only they have (guidance lives in the press release, not the 10-Q).
         if pr_placeholders:
             pr_metrics = max(pr_placeholders, key=lambda r: r.date).metrics
@@ -371,10 +375,10 @@ def get_earnings_report(ticker: str, cik: str, session, instrument_id: int):
             eps_guidance.get("next_year"),
             eps_guidance.get("growth_pct"),
         )
-        return earnings_report
+        return OUTCOME_SAVED
 
     logger.info("[skip] %s — no results filing among the %d newest candidates", ticker, len(candidates))
-    return None
+    return OUTCOME_NO_RESULTS
 
 
 def get_earnings_reports(limit: int = 100, only_holdings: bool = False):
@@ -544,42 +548,24 @@ def get_earnings_reports(limit: int = 100, only_holdings: bool = False):
             [r.yahoo_symbol for r in result[:10]],
         )
 
-        processed = 0
-        for row in result:
-            last_earnings_date = _latest_yahoo_earnings_date(row.earnings)
-            if not last_earnings_date:
-                logger.warning("No valid earnings date found for %s despite query filter, skipping", row.yahoo_symbol)
-                continue
-
-            logger.debug("── %s  (Yahoo last earnings: %s)", row.yahoo_symbol, last_earnings_date)
-
-            try:
-                get_earnings_report(
-                    ticker=row.yahoo_symbol,
-                    cik=row.cik,
-                    session=session,
-                    instrument_id=row.id,
-                )
-            except Exception:
-                logger.exception("SEC processing failed for %s", row.yahoo_symbol)
-                session.rollback()
-            processed += 1
-            if processed % 10 == 0 or processed == total:
-                elapsed_min = (perf_counter() - start_ts) / 60
-                logger.info(
-                    "SEC progress: %d/%d processed (elapsed %.1fm)",
-                    processed,
-                    total,
-                    elapsed_min,
-                )
-
-            sleep(1)
-
-        logger.info(
-            "SEC task complete: %d instruments processed in %.1fm",
-            processed,
-            (perf_counter() - start_ts) / 60,
+    def read(row) -> str:
+        logger.debug(
+            "── %s  (Yahoo last earnings: %s)", row.yahoo_symbol, _latest_yahoo_earnings_date(row.earnings)
         )
+        with get_session() as session:
+            return get_earnings_report(ticker=row.yahoo_symbol, cik=row.cik, session=session, instrument_id=row.id)
+
+    outcomes = read_in_parallel("SEC", result, read)
+    logger.info(
+        "SEC task complete: %d instruments processed in %.1fm | "
+        "saved=%d up-to-date=%d no-results-filing=%d failed=%d",
+        total,
+        (perf_counter() - start_ts) / 60,
+        outcomes[OUTCOME_SAVED],
+        outcomes[OUTCOME_UP_TO_DATE],
+        outcomes[OUTCOME_NO_RESULTS],
+        outcomes[OUTCOME_FAILED],
+    )
 
 
 if __name__ == "__main__":

@@ -122,13 +122,10 @@ PAYLOAD = {
 
 
 def ask(monkeypatch, *answers, model_version=None):
-    client = Mock()
-    client.models.generate_content.side_effect = [
-        SimpleNamespace(text=text, model_version=model_version) for text in answers
-    ]
+    gemini = Mock(side_effect=[SimpleNamespace(text=text, model_version=model_version) for text in answers])
     monkeypatch.setattr(review, "GEMINI_API_KEY", "test")
-    monkeypatch.setattr(review, "_get_genai_client", lambda: client)
-    return review.generate_assessment(context(), ticker="BAB.L"), client.models.generate_content.call_args_list
+    monkeypatch.setattr(review, "ask_gemini", gemini)
+    return review.generate_assessment(context(), ticker="BAB.L"), gemini.call_args_list
 
 
 @pytest.mark.parametrize("answered", ["gemini-3.6-flash-001", None])
@@ -136,12 +133,13 @@ def test_a_review_names_the_model_that_answered_and_its_prompt(monkeypatch, answ
     answer, calls = ask(monkeypatch, json.dumps(PAYLOAD), model_version=answered)
     assert answer["model"] == (answered or review.GEMINI_MODEL)
     assert answer["prompt_version"] == review._CONTEXT_VERSION
-    assert calls[0].kwargs["model"] == review.GEMINI_MODEL
-    assert "temperature" not in calls[0].kwargs["config"]
+    assert calls[0].kwargs["flex"] is True
 
 
 def test_a_broken_answer_is_asked_for_once_more(monkeypatch):
     answer, calls = ask(monkeypatch, '{"position_action": "ho', json.dumps(PAYLOAD))
+    assert answer["position_action"] == "hold" and len(calls) == 2
+    answer, calls = ask(monkeypatch, None, json.dumps(PAYLOAD))  # all tokens spent on thinking
     assert answer["position_action"] == "hold" and len(calls) == 2
     answer, calls = ask(monkeypatch, "{", "{")
     assert answer is None and len(calls) == 2

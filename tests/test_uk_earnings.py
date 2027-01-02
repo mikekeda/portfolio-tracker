@@ -18,6 +18,7 @@ TODAY = date.today()
 # Lengths of real ones: the shortest results (BLND.L) have 7,783 characters, a long notice (VOD.L) 4,212.
 RESULTS = "Adjusted operating profit fell to 5.7m. " * 194  # 7,760
 NOTICE = "The Annual Report has been published on our website. " * 80  # 4,240
+BROKEN = "Gemini gives no answer for this one. " * 200
 CONTRACT = "Contract won for 5.7m, delivered over ten years. " * 200
 
 
@@ -72,14 +73,20 @@ def read(monkeypatch, tmp_path, pages, stored=None):
 
     def model(text, ticker, report_type, period, previous):
         sent.append(text)
+        if text.startswith("Gemini"):
+            return None
         return {"summary": "s", "is_earnings_report": text.startswith("Adjusted")}
 
     monkeypatch.setattr(uk, "DATA_DIR", tmp_path)
     monkeypatch.setattr(uk, "sleep", lambda seconds: None)
     monkeypatch.setattr(uk, "_fetch_listing_page_for_tidm", listing)
-    monkeypatch.setattr(
-        uk.requests, "get", lambda url, **kwargs: SimpleNamespace(text=page(bodies[url]), raise_for_status=lambda: None)
-    )
+
+    def get(url, **kwargs):
+        if bodies[url] is None:
+            raise uk.requests.ConnectionError(url)
+        return SimpleNamespace(text=page(bodies[url]), raise_for_status=lambda: None)
+
+    monkeypatch.setattr(uk.requests, "get", get)
     monkeypatch.setattr(uk, "summarize_with_llm", model)
     result = {}
 
@@ -120,9 +127,9 @@ def test_new_results_are_read_past_a_later_notice(monkeypatch, tmp_path):
 def test_a_trading_update_is_judged_against_the_verdict_before_it(monkeypatch):
     # JD.L: rated "consider" on its results, then cut its guidance. The next update must start from the cut.
     prompts = {}
-    client = Mock()
+    gemini = Mock()
     monkeypatch.setattr(common, "GEMINI_API_KEY", "test")
-    monkeypatch.setattr(common, "_get_genai_client", lambda: client)
+    monkeypatch.setattr(common, "ask_gemini", gemini)
     monkeypatch.setattr(uk, "get_announcement_html", lambda *args: RESULTS)
 
     def check(engine):
@@ -143,7 +150,7 @@ def test_a_trading_update_is_judged_against_the_verdict_before_it(monkeypatch):
                 row = {"date": date(2026, 11, 19), "headline": headline, "url": ""}
                 monkeypatch.setattr(uk, "iter_listing_pages", lambda ticker: [(1, [row])])
                 uk.get_uk_earnings_report(symbol, session, id_)
-                prompts[symbol] = client.models.generate_content.call_args.kwargs["contents"]
+                prompts[symbol] = gemini.call_args.args[1]
 
     run_in_database(check)
     assert "RNS-TRADING report (period: 2026-11-19)" in prompts["JD.L"]
@@ -153,19 +160,21 @@ def test_a_trading_update_is_judged_against_the_verdict_before_it(monkeypatch):
 
 
 @pytest.mark.parametrize("read_report", [common.summarize_with_llm, common.summarize_pdf_with_llm])
-@pytest.mark.parametrize("answered", ["gemini-3.6-flash-001", None])
-def test_a_report_keeps_the_model_that_answered_and_the_prompt_version(monkeypatch, read_report, answered):
-    client = Mock()
-    answer = {"guidance": {}, "summary": "Fine", "investment_assessment": {"recommendation": "hold", "conviction": "low"}}
-    client.models.generate_content.return_value = SimpleNamespace(text=json.dumps(answer), model_version=answered)
+@pytest.mark.parametrize("answered, kind, flex", [("gemini-3.6-flash-001", "RNS-FINAL", True), (None, "PR", False)])
+def test_a_report_keeps_the_model_that_answered_and_the_prompt_version(monkeypatch, read_report, answered, kind, flex):
+    assessment = {"recommendation": "hold", "conviction": "low"}
+    answer = {"guidance": {}, "summary": "Fi\x00ne", "investment_assessment": assessment}
+    gemini = Mock(return_value=SimpleNamespace(text=json.dumps(answer), model_version=answered))
     monkeypatch.setattr(common, "GEMINI_API_KEY", "test")
-    monkeypatch.setattr(common, "_get_genai_client", lambda: client)
-    result = read_report(b"%PDF" if read_report is common.summarize_pdf_with_llm else RESULTS, "BA.L", "PR", "2026-06-30")
+    monkeypatch.setattr(common, "ask_gemini", gemini)
+    report = b"%PDF" if read_report is common.summarize_pdf_with_llm else RESULTS
+    result = read_report(report, "BA.L", kind, "2026-06-30")
     assert result["investment_assessment"]["recommendation"] == "hold"
+    assert result["summary"] == "Fine"  # Postgres refuses a zero byte
     assert result["model"] == (answered or common.GEMINI_MODEL)
     assert result["prompt_version"] == common.PROMPT_VERSION
-    sent = client.models.generate_content.call_args.kwargs
-    assert sent["model"] == common.GEMINI_MODEL and "temperature" not in sent["config"]
+    # A press release is read by hand, so it doesn't wait for the half-price answer.
+    assert gemini.call_args.kwargs["flex"] is flex
 
 
 def test_what_the_model_rejects_is_skipped_and_never_sent_again(monkeypatch, tmp_path):
@@ -175,6 +184,13 @@ def test_what_the_model_rejects_is_skipped_and_never_sent_again(monkeypatch, tmp
     assert [text.split()[0] for text in sent] == ["Contract", "Adjusted"]
     _, sent, _, _ = read(monkeypatch, tmp_path, pages)
     assert [text.split()[0] for text in sent] == ["Adjusted"]
+
+
+@pytest.mark.parametrize("newest, asked", [(BROKEN, 1), (None, 0)], ids=["no answer", "no download"])
+def test_older_results_do_not_stand_in_for_the_ones_that_failed(monkeypatch, tmp_path, newest, asked):
+    pages = [[(5, "Half Year Results", newest), (170, "Final Results", RESULTS)]]
+    outcome, sent, ages, _ = read(monkeypatch, tmp_path, pages)
+    assert (outcome, len(sent), ages) == (uk.OUTCOME_FAILED, asked, [])
 
 
 def test_a_new_page_layout_fails_instead_of_storing_the_sites_summary(monkeypatch, tmp_path):

@@ -6,6 +6,7 @@ from unittest.mock import Mock
 from sqlalchemy.orm import Session, sessionmaker
 
 from models import EarningsReport, Instrument, InstrumentYahoo
+from scripts import _earnings_common as common
 from scripts import get_earnings_reports as module
 from scripts import update_data
 from test_update_data_postgres import run_in_database
@@ -39,7 +40,7 @@ COMPANIES = {
 def test_a_company_stays_in_line_until_the_report_of_its_latest_quarter_is_read(monkeypatch):
     read = Mock()
     monkeypatch.setattr(module, "get_earnings_report", read)
-    monkeypatch.setattr(module, "sleep", Mock())
+    monkeypatch.setattr(common, "PARALLEL_CALLS", 1)  # so they are read in the order of the line
 
     def check(engine):
         monkeypatch.setattr(update_data, "_get_session_factory", lambda: sessionmaker(engine))

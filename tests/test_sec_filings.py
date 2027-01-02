@@ -83,6 +83,6 @@ def test_the_nightly_job_saves_nothing_for_a_company_whose_file_list_fails(monke
     session = Mock()
     session.execute.return_value.scalars.return_value.all.return_value = []  # no report stored for the quarter
 
-    assert module.get_earnings_report(ticker="SNY", cik="1", session=session, instrument_id=1) is None
+    assert module.get_earnings_report(ticker="SNY", cik="1", session=session, instrument_id=1) == module.OUTCOME_FAILED
     assert not session.add.called and not summarize.called
     assert list((tmp_path / "SNY").iterdir()) == []

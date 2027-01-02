@@ -8,24 +8,20 @@ scripts/run_position_review.py.
 
 import hashlib
 import json
-import logging
 import math
 from datetime import date, datetime
+from functools import partial
 from typing import Any, Iterable, Literal
 
-from google import genai
-from google.genai import types
 from pydantic import BaseModel, Field
 
 from backend.schemas.instrument_thesis import InstrumentThesisSchema
+from backend.utils.gemini import ask_gemini
 from backend.utils.llm_json import strip_nuls, undo_double_escapes
 from backend.utils.pe_history import MIN_PE_SAMPLE, harmonic_mean_pe, pe_series
 from backend.utils.valuation import market_cap_currency
 from config import GEMINI_API_KEY, GEMINI_MODEL, TIMEZONE, logger
 from models import EarningsReport, Instrument, MarketMetricsDaily
-
-logging.getLogger("httpx").setLevel(logging.WARNING)
-logging.getLogger("google_genai").setLevel(logging.WARNING)
 
 # A valid payload is ~1-2k tokens; the cap kills runaway generations (observed:
 # a 64KB response with an invalid \uXXXX escape on PARRO.PA, 2026-07-06) while
@@ -265,15 +261,6 @@ No markdown, no hedging filler.
 
 --- CONTEXT (JSON) ---
 """
-
-_genai_client: genai.Client | None = None
-
-
-def _get_genai_client() -> genai.Client:
-    global _genai_client
-    if _genai_client is None:
-        _genai_client = genai.Client(api_key=GEMINI_API_KEY)
-    return _genai_client
 
 
 def _pe_history_summary(pes: dict | None, *, comparable: bool) -> dict[str, Any]:
@@ -547,29 +534,21 @@ def generate_assessment(ctx: dict, *, ticker: str) -> dict[str, Any] | None:
         return None
 
     try:
-        client = _get_genai_client()
         prompt = _PROMPT_HEADER.format(ticker=ticker) + "\n" + json.dumps(ctx, indent=2, default=str)
 
-        def _generate() -> types.GenerateContentResponse:
-            return client.models.generate_content(
-                model=GEMINI_MODEL,
-                contents=prompt,
-                config={
-                    "max_output_tokens": MAX_OUTPUT_TOKENS,
-                    "response_mime_type": "application/json",
-                    "response_json_schema": PositionAssessmentSchema.model_json_schema(),
-                },
-            )
-
-        response = _generate()
+        ask = partial(
+            ask_gemini, ticker, prompt, PositionAssessmentSchema, flex=True, max_output_tokens=MAX_OUTPUT_TOKENS
+        )
+        response = ask()
         try:
-            result_dict = json.loads(response.text)
+            # No text at all when thinking has used up the token limit.
+            result_dict = json.loads(response.text or "")
         except json.JSONDecodeError as e:
             # Structured output occasionally comes back malformed; one regeneration
             # usually fixes it. A second failure falls to the outer handler and the
             # nightly hash gate retries the instrument tomorrow.
             logger.warning("%s: invalid JSON from Gemini (%s) — retrying once", ticker, e)
-            response = _generate()
+            response = ask()
             result_dict = json.loads(response.text)
 
         # A NUL blocks the insert, but it also marks a degenerate sample — repair

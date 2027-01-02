@@ -110,9 +110,8 @@ app.conf.beat_schedule = {
         "args": (500,),
     },
     # Fetch UK RNS earnings reports from Investegate: Daily at 4:30 AM UTC
-    # Staggered 30 min after the SEC run to avoid overlapping LLM API quota and
-    # to keep the two pipelines' logs interleaved-but-separable. Targets .L
-    # instruments without a populated CIK.
+    # Half an hour after the SEC run, which on a busy night is still going. Targets
+    # .L instruments without a populated CIK.
     "fetch_uk_earnings_reports_nightly": {
         "task": "celery_tasks.tasks.fetch_uk_earnings_reports_task",
         "schedule": crontab(minute=30, hour=4),
@@ -144,7 +143,7 @@ app.conf.beat_schedule = {
     },
     # Trade-suggestion agent: Daily at 7 AM UTC, after the nightly data jobs and
     # the 6:00 position reviews, so suggestions are on the /agent page before
-    # the London open (8:00 UTC in summer). Suggest-only — nothing executes.
+    # the London open in winter (8:00 UTC; 7:00 in summer). Suggest-only — nothing executes.
     "run_trade_agent_daily": {
         "task": "celery_tasks.tasks.run_trade_agent_task",
         "schedule": crontab(minute=0, hour=7),

@@ -2,37 +2,33 @@
 Shared helpers for earnings-report ingestion pipelines (US SEC + UK RNS).
 
 Provides:
-- Gemini client factory (`_get_genai_client`)
+- A driver that reads several companies at once (`read_in_parallel`)
 - Pydantic schema (`EarningsReportMetrics` and friends) with an
   `is_earnings_report` gate that callers use to skip non-results disclosures
   (e.g. 6-K board-change press releases, RNS share-buyback announcements).
 - HTML → plain-text extraction (`extract_text_from_html`)
 - LLM analysis (`summarize_with_llm`) with prompt variants per report type
   (US 10-Q/10-K/20-F/40-F/6-K, UK RNS interim/final/preliminary/annual/trading)
-- File-cache helpers and disk-layout constants (`DATA_DIR`,
-  `_check_file_exists_for_date`).
+- The folder the filings are kept in (`DATA_DIR`)
 
 This module is import-only — it does not touch the database. Callers own
 selection, persistence, and per-route logging.
 """
 
 import json
-import logging
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
-from typing import Any, Literal
+from time import perf_counter
+from typing import Any, Callable, Literal
 
 from bs4 import BeautifulSoup
-from google import genai
 from google.genai import types
 from pydantic import BaseModel, Field, field_validator
 
-from backend.utils.llm_json import undo_double_escapes
+from backend.utils.gemini import PARALLEL_CALLS, ask_gemini
+from backend.utils.llm_json import strip_nuls, undo_double_escapes
 from config import GEMINI_API_KEY, GEMINI_MODEL, logger
-
-# Silence verbose third-party SDK loggers (AFC status, HTTP request lines).
-# Note: google-genai uses "google_genai" (underscore) as its logger namespace.
-logging.getLogger("httpx").setLevel(logging.WARNING)
-logging.getLogger("google_genai").setLevel(logging.WARNING)
 
 DATA_DIR = Path("data/filings")
 # Stored with every report so verdicts can be compared like with like; bump it
@@ -59,14 +55,36 @@ ReportType = Literal[
 # canonical SEC filing in get_earnings_reports.py once it lands on EDGAR.
 PR_REPORT_TYPE = "PR"
 
-_genai_client: genai.Client | None = None
+# What came of reading one company; each job adds its own.
+OUTCOME_SAVED = "saved"
+OUTCOME_FAILED = "failed"  # tried again the next night
 
 
-def _get_genai_client() -> genai.Client:
-    global _genai_client
-    if _genai_client is None:
-        _genai_client = genai.Client(api_key=GEMINI_API_KEY)
-    return _genai_client
+def read_in_parallel(label: str, rows: list, read: Callable[[Any], str]) -> Counter:
+    """Call `read` for each row, several at once because most of the time goes on waiting for Gemini.
+
+    Returns how often each outcome came back; a row that raises is logged and counts as failed.
+    """
+
+    def outcome(row) -> str:
+        try:
+            return read(row)
+        except Exception:
+            logger.exception("%s processing failed for %s", label, row.yahoo_symbol)
+            return OUTCOME_FAILED
+
+    start, outcomes = perf_counter(), Counter()
+    executor = ThreadPoolExecutor(PARALLEL_CALLS)
+    try:
+        for done, future in enumerate(as_completed([executor.submit(outcome, row) for row in rows]), start=1):
+            outcomes[future.result()] += 1
+            if done % 10 == 0 or done == len(rows):
+                elapsed_min = (perf_counter() - start) / 60
+                logger.info("%s progress: %d/%d processed (elapsed %.1fm)", label, done, len(rows), elapsed_min)
+    finally:
+        # When Celery's time limit interrupts the wait, don't start the rest.
+        executor.shutdown(cancel_futures=True)
+    return outcomes
 
 
 # ─── Pydantic schema ────────────────────────────────────────────────────────
@@ -242,23 +260,6 @@ def extract_text_from_html(html_content: str) -> str:
         lines.append(line)
 
     return "\n".join(lines)
-
-
-# ─── Cache helpers ──────────────────────────────────────────────────────────
-
-
-def _check_file_exists_for_date(ticker: str, report_date: str, report_type: str = "") -> bool:
-    """Check if any filing file exists for the given date (handles form variations)."""
-    ticker_dir = DATA_DIR / ticker
-    if not ticker_dir.exists():
-        return False
-
-    prefix = f"{report_date}_{report_type}" if report_type else f"{report_date}_"
-
-    for file_path in ticker_dir.iterdir():
-        if file_path.is_file() and file_path.name.startswith(prefix) and file_path.suffix == ".html":
-            return True
-    return False
 
 
 # ─── LLM analysis ───────────────────────────────────────────────────────────
@@ -450,7 +451,7 @@ def _regional_notes_for(report_type: str) -> str:
 
 def _parse_response(response: types.GenerateContentResponse) -> dict[str, Any]:
     """The validated metrics, with the model that answered and the prompt version."""
-    metrics = EarningsReportMetrics.model_validate(undo_double_escapes(json.loads(response.text)))
+    metrics = EarningsReportMetrics.model_validate(strip_nuls(undo_double_escapes(json.loads(response.text))))
     return {
         **metrics.model_dump(),
         "model": response.model_version or GEMINI_MODEL,
@@ -495,11 +496,9 @@ def summarize_with_llm(
         return None
 
     try:
-        client = _get_genai_client()
-
         max_chars = 500000
         if len(text) > max_chars:
-            logger.info("Truncating text from %d to %d characters", len(text), max_chars)
+            logger.info("%s: truncating text from %d to %d characters", ticker, len(text), max_chars)
             text = text[:max_chars]
 
         prompt = _BASE_PROMPT.format(
@@ -511,19 +510,12 @@ def summarize_with_llm(
             text=text,
         )
 
-        response = client.models.generate_content(
-            model=GEMINI_MODEL,
-            contents=prompt,
-            config={
-                "response_mime_type": "application/json",
-                "response_json_schema": EarningsReportMetrics.model_json_schema(),
-            },
-        )
-
-        return _parse_response(response)
+        # A press release is read by hand, with somebody waiting for it.
+        flex = report_type != PR_REPORT_TYPE
+        return _parse_response(ask_gemini(ticker, prompt, EarningsReportMetrics, flex=flex))
 
     except Exception as e:
-        logger.error("Error calling Gemini API: %s", e, exc_info=True)
+        logger.error("Gemini analysis of %s %s failed: %s", ticker, report_type, e, exc_info=True)
         return None
 
 
@@ -560,8 +552,6 @@ def summarize_pdf_with_llm(
         return None
 
     try:
-        client = _get_genai_client()
-
         # Reuse the shared prompt; the {text} slot is just a pointer to the attached
         # PDF since the document is sent as a separate Part.
         prompt = _BASE_PROMPT.format(
@@ -572,20 +562,10 @@ def summarize_pdf_with_llm(
             text="(See the attached PDF for the full report. Extract all metrics from it.)",
         )
 
-        response = client.models.generate_content(
-            model=GEMINI_MODEL,
-            contents=[
-                types.Part.from_bytes(data=pdf_bytes, mime_type="application/pdf"),
-                prompt,
-            ],
-            config={
-                "response_mime_type": "application/json",
-                "response_json_schema": EarningsReportMetrics.model_json_schema(),
-            },
-        )
-
-        return _parse_response(response)
+        pdf = types.Part.from_bytes(data=pdf_bytes, mime_type="application/pdf")
+        flex = report_type != PR_REPORT_TYPE
+        return _parse_response(ask_gemini(ticker, [pdf, prompt], EarningsReportMetrics, flex=flex))
 
     except Exception as e:
-        logger.error("Error calling Gemini API: %s", e, exc_info=True)
+        logger.error("Gemini analysis of %s %s failed: %s", ticker, report_type, e, exc_info=True)
         return None

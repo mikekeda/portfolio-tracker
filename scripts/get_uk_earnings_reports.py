@@ -34,8 +34,8 @@ HSBA, STAN, SMT., JD.) push the latest earnings off page 1.
 
 import argparse
 import re
-from collections import Counter
 from datetime import date, datetime, timedelta
+from threading import Lock
 from time import perf_counter, sleep
 
 import requests
@@ -48,7 +48,10 @@ from data import ETC_SYMBOLS, STOCKS_DELISTED
 from models import EarningsReport, HoldingDaily, Instrument, InstrumentYahoo
 from scripts._earnings_common import (
     DATA_DIR,
+    OUTCOME_FAILED,
+    OUTCOME_SAVED,
     extract_text_from_html,
+    read_in_parallel,
     summarize_with_llm,
 )
 from scripts.update_data import get_session
@@ -69,17 +72,15 @@ MAX_LISTING_PAGES = 40
 # Half-yearly reporters leave up to seven months between results; anything older isn't their latest.
 MAX_ANNOUNCEMENT_AGE_DAYS = 210
 
-# Throttle between paginated fetches inside one instrument; instrument-level
-# politeness is handled by the 1s sleep in the driver.
-INVESTEGATE_PAGE_DELAY = 0.3
+# Seconds between two requests to the site.
+INVESTEGATE_PAUSE = 1
+_investegate_turn = Lock()
 
 # Below this an announcement is only a notice ("Annual Report has been published…"),
 # skipped without an LLM call. Most notices stay under 4,300 characters; results start near 7,800.
 MIN_BODY_CHARS = 5000
 
-# Outcome tags returned by get_uk_earnings_report and tallied for the run-end
-# summary. Mutually exclusive — exactly one is returned per call.
-OUTCOME_SAVED = "saved"
+# With OUTCOME_SAVED and OUTCOME_FAILED, what get_uk_earnings_report can return.
 OUTCOME_UPDATE_NOOP = "update-noop"
 OUTCOME_EXHAUSTED = "exhausted"
 OUTCOME_NO_MATCH = "no-match"
@@ -155,6 +156,15 @@ def yahoo_symbol_to_tidm_candidates(yahoo_symbol: str) -> list[str]:
     return candidates
 
 
+def _investegate_get(url: str) -> requests.Response:
+    """One request at a time, however many companies are being read. Raises on an error status."""
+    with _investegate_turn:
+        sleep(INVESTEGATE_PAUSE)
+        response = requests.get(url, headers=HEADERS, timeout=30)
+    response.raise_for_status()
+    return response
+
+
 # ─── Listing parser ─────────────────────────────────────────────────────────
 
 
@@ -202,8 +212,7 @@ def _fetch_listing_page_for_tidm(tidm: str, page: int) -> list[dict]:
     if page > 1:
         url = f"{url}?page={page}"
     try:
-        response = requests.get(url, headers=HEADERS, timeout=30)
-        response.raise_for_status()
+        response = _investegate_get(url)
     except requests.RequestException as e:
         logger.warning("Investegate listing fetch failed for TIDM=%s page=%d: %s", tidm, page, e)
         return []
@@ -228,9 +237,6 @@ def iter_listing_pages(yahoo_symbol: str, max_pages: int = MAX_LISTING_PAGES):
     oldest = date.today() - timedelta(days=MAX_ANNOUNCEMENT_AGE_DAYS)
     tidms = yahoo_symbol_to_tidm_candidates(yahoo_symbol)
     for page in range(1, max_pages + 1):
-        if page > 1:
-            sleep(INVESTEGATE_PAGE_DELAY)
-
         for tidm in tidms:
             rows = _fetch_listing_page_for_tidm(tidm, page=page)
             if rows:
@@ -283,8 +289,7 @@ def get_announcement_html(ticker: str, announcement_date: date, report_type: str
         return file_path.read_text(encoding="utf-8")
 
     try:
-        response = requests.get(url, headers=HEADERS, timeout=30)
-        response.raise_for_status()
+        response = _investegate_get(url)
     except requests.RequestException as e:
         logger.warning("Announcement download failed for %s %s: %s", ticker, url, e)
         return None
@@ -316,8 +321,9 @@ def get_uk_earnings_report(ticker: str, session, instrument_id: int) -> str:
     """Fetch + analyse the latest earnings-relevant RNS for one ``.L`` ticker.
 
     Walks Investegate pages lazily, newest-first. Short-circuits on first DB
-    hit (no-op) or saves the first row passing the size + LLM gates. Returns
-    one of the ``OUTCOME_*`` tags for batch tallying.
+    hit (no-op) or saves the first row passing the size + LLM gates. A failed
+    download or analysis ends the walk: an older report must not pass for the newest.
+    Returns one of the ``OUTCOME_*`` tags for batch tallying.
     """
     if not ticker.endswith(".L"):
         logger.debug("[skip] %s is not a .L listing", ticker)
@@ -373,7 +379,7 @@ def get_uk_earnings_report(ticker: str, session, instrument_id: int) -> str:
 
             html = get_announcement_html(ticker, announcement_date, report_type, announcement["url"])
             if html is None:
-                continue
+                return OUTCOME_FAILED
 
             text = extract_text_from_html(html)
             if len(text) < MIN_BODY_CHARS:
@@ -390,10 +396,11 @@ def get_uk_earnings_report(ticker: str, session, instrument_id: int) -> str:
                 continue
 
             previous = previous_verdict(session, instrument_id, announcement_date) if type_name == "TRADING" else None
+            session.commit()  # an answer can take minutes: keep no transaction open for it
             result = summarize_with_llm(text, ticker, report_type, announcement_date.isoformat(), previous)
             if result is None:
-                logger.warning("[error] LLM failed for %s %s — trying earlier candidate", ticker, announcement_date)
-                continue
+                logger.warning("[error] LLM failed for %s %s — skipping DB save", ticker, announcement_date)
+                return OUTCOME_FAILED
 
             if result.get("is_earnings_report") is False:
                 nonearnings_marker.touch()
@@ -508,6 +515,16 @@ def get_uk_earnings_reports(limit: int = 10, only_holdings: bool = False) -> Non
             non_equity_quote_types
         )
 
+        eligible = (
+            Instrument.yahoo_symbol.like("%.L"),
+            Instrument.cik.is_(None),
+            equity_only,
+            Instrument.yahoo_symbol.notin_(NON_EARNINGS_LISTINGS),
+            # Delisted lines never publish new RNS (AGR.L sat permanently in
+            # the never-seen queue burning Investegate fetches every night).
+            Instrument.yahoo_symbol.notin_(STOCKS_DELISTED),
+        )
+
         query = (
             select(
                 Instrument.id,
@@ -516,15 +533,7 @@ def get_uk_earnings_reports(limit: int = 10, only_holdings: bool = False) -> Non
                 has_reports.label("has_reports"),
             )
             .join(InstrumentYahoo)
-            .filter(
-                Instrument.yahoo_symbol.like("%.L"),
-                Instrument.cik.is_(None),
-                equity_only,
-                Instrument.yahoo_symbol.notin_(NON_EARNINGS_LISTINGS),
-                # Delisted lines never publish new RNS (AGR.L sat permanently in
-                # the never-seen queue burning Investegate fetches every night).
-                Instrument.yahoo_symbol.notin_(STOCKS_DELISTED),
-            )
+            .filter(*eligible)
             .order_by(
                 # Boolean never-seen flag, NOT the raw count: ordering by count keeps
                 # low-count instruments permanently ahead of multi-report ones.
@@ -561,13 +570,7 @@ def get_uk_earnings_reports(limit: int = 10, only_holdings: bool = False) -> Non
                 select(func.count())
                 .select_from(Instrument)
                 .join(InstrumentYahoo)
-                .where(
-                    Instrument.yahoo_symbol.like("%.L"),
-                    Instrument.cik.is_(None),
-                    equity_only,
-                    Instrument.yahoo_symbol.notin_(NON_EARNINGS_LISTINGS),
-                    Instrument.yahoo_symbol.notin_(STOCKS_DELISTED),
-                )
+                .where(*eligible)
             ).scalar()
             or 0
         )
@@ -576,13 +579,7 @@ def get_uk_earnings_reports(limit: int = 10, only_holdings: bool = False) -> Non
                 select(func.count())
                 .select_from(Instrument)
                 .join(InstrumentYahoo)
-                .where(
-                    Instrument.yahoo_symbol.like("%.L"),
-                    Instrument.cik.is_(None),
-                    equity_only,
-                    Instrument.yahoo_symbol.notin_(NON_EARNINGS_LISTINGS),
-                    has_reports == 0,
-                )
+                .where(*eligible, has_reports == 0)
             ).scalar()
             or 0
         )
@@ -603,46 +600,26 @@ def get_uk_earnings_reports(limit: int = 10, only_holdings: bool = False) -> Non
             [r.yahoo_symbol for r in result[:10]],
         )
 
-        outcomes: Counter[str] = Counter()
-        processed = 0
-        for row in result:
-            logger.debug(
-                "── %s  (Yahoo last earnings: %s)",
-                row.yahoo_symbol,
-                _latest_yahoo_earnings_date(row.earnings) or "n/a",
-            )
-
-            try:
-                outcome = get_uk_earnings_report(
-                    ticker=row.yahoo_symbol,
-                    session=session,
-                    instrument_id=row.id,
-                )
-                outcomes[outcome] += 1
-            except Exception:
-                logger.exception("UK RNS processing failed for %s", row.yahoo_symbol)
-                session.rollback()
-                outcomes["error"] += 1
-
-            processed += 1
-            if processed % 10 == 0 or processed == total:
-                elapsed_min = (perf_counter() - start_ts) / 60
-                logger.info("UK RNS progress: %d/%d processed (elapsed %.1fm)", processed, total, elapsed_min)
-
-            sleep(1)
-
-        logger.info(
-            "UK RNS task complete: %d instruments processed in %.1fm | "
-            "saved=%d update-noop=%d exhausted=%d no-match=%d listing-failed=%d errors=%d",
-            processed,
-            (perf_counter() - start_ts) / 60,
-            outcomes[OUTCOME_SAVED],
-            outcomes[OUTCOME_UPDATE_NOOP],
-            outcomes[OUTCOME_EXHAUSTED],
-            outcomes[OUTCOME_NO_MATCH],
-            outcomes[OUTCOME_LISTING_FAILED],
-            outcomes["error"],
+    def read(row) -> str:
+        logger.debug(
+            "── %s  (Yahoo last earnings: %s)", row.yahoo_symbol, _latest_yahoo_earnings_date(row.earnings) or "n/a"
         )
+        with get_session() as session:
+            return get_uk_earnings_report(ticker=row.yahoo_symbol, session=session, instrument_id=row.id)
+
+    outcomes = read_in_parallel("UK RNS", result, read)
+    logger.info(
+        "UK RNS task complete: %d instruments processed in %.1fm | "
+        "saved=%d update-noop=%d exhausted=%d no-match=%d listing-failed=%d failed=%d",
+        total,
+        (perf_counter() - start_ts) / 60,
+        outcomes[OUTCOME_SAVED],
+        outcomes[OUTCOME_UPDATE_NOOP],
+        outcomes[OUTCOME_EXHAUSTED],
+        outcomes[OUTCOME_NO_MATCH],
+        outcomes[OUTCOME_LISTING_FAILED],
+        outcomes[OUTCOME_FAILED],
+    )
 
 
 if __name__ == "__main__":

@@ -18,6 +18,7 @@ from sqlalchemy.orm import selectinload
 
 from backend.app import get_session
 from backend.schemas.instrument_thesis import InstrumentThesisSchema
+from backend.utils.gemini import PARALLEL_CALLS
 from backend.utils.position_review import build_context, generate_assessment, hash_context, macro_regime
 from backend.utils.review_history import shown_reviews
 from backend.views.portfolio import build_portfolio
@@ -93,19 +94,27 @@ async def run_position_reviews() -> None:
 
             ctx = build_context(holding=h, instrument=instrument, thesis=thesis, macro=macro_row, regime=regime)
             inputs_hash = hash_context(ctx)
-            latest, unconfirmed = reviews.get(instrument.id, (None, None))
-            if latest and not unconfirmed and latest.inputs_hash == inputs_hash:
-                logger.info("[skip] %s — inputs unchanged since %s", sym, latest.created_at.isoformat())
+            shown, unconfirmed = reviews.get(instrument.id, (None, None))
+            if shown and not unconfirmed and shown.inputs_hash == inputs_hash:
+                logger.info("[skip] %s — inputs unchanged since %s", sym, shown.created_at.isoformat())
                 skipped_unchanged += 1
                 processed += 1
                 continue
 
             review_inputs.append((sym, instrument.id, ctx, inputs_hash))
 
+        # Nothing to save: this ends the transaction, so none stays open while waiting for Gemini.
+        await session.commit()
+        room = asyncio.Semaphore(PARALLEL_CALLS)
+
+        async def assess(sym: str, instrument_id: int, ctx: dict, inputs_hash: str) -> tuple:
+            async with room:
+                return sym, instrument_id, inputs_hash, await asyncio.to_thread(generate_assessment, ctx, ticker=sym)
+
         # Phase 2 — LLM calls and inserts, plain data only.
-        for sym, instrument_id, ctx, inputs_hash in review_inputs:
+        for answer in asyncio.as_completed([assess(*inputs) for inputs in review_inputs]):
+            sym, instrument_id, inputs_hash, payload = await answer
             try:
-                payload = generate_assessment(ctx, ticker=sym)
                 if payload is None:
                     logger.warning("[skip] %s — Gemini call failed", sym)
                     failed_llm += 1

@@ -18,6 +18,10 @@ from scripts.update_pies import update_pies
 from scripts.sync_transactions import sync_transactions
 from scripts.update_sec_features import update_sec_features
 
+# A half-price Gemini answer can take ten minutes, and a busy night has some sixty reports to read.
+# The gap between the limits lets answers on their way still be saved.
+GEMINI_JOB_LIMITS = {"soft_time_limit": 7200, "time_limit": 8100}
+
 
 def _run_async_db_job(coro) -> None:
     """Run an async DB job in a fresh event loop without leaking pooled connections.
@@ -90,13 +94,13 @@ def populate_ciks_task():
     populate_ciks()
 
 
-@app.task
+@app.task(**GEMINI_JOB_LIMITS)
 def fetch_earnings_reports_task(limit: int = 100):
     """Fetch and process earnings reports from SEC EDGAR API."""
     get_earnings_reports(limit=limit)
 
 
-@app.task
+@app.task(**GEMINI_JOB_LIMITS)
 def fetch_uk_earnings_reports_task(limit: int = 100):
     """Fetch and process UK RNS earnings reports from Investegate.
 
@@ -129,7 +133,7 @@ def scrape_13f_task():
     scrape_13f_main()
 
 
-@app.task
+@app.task(**GEMINI_JOB_LIMITS)
 def run_position_reviews_task():
     """Generate LLM position reviews for held instruments with a thesis.
 
