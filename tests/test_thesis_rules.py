@@ -14,7 +14,7 @@ import pandas as pd
 from pydantic import ValidationError
 
 from backend.schemas.instrument_thesis import InstrumentThesisSchema
-from backend.utils.thesis_rules import evaluate_thesis_rules
+from backend.utils.thesis_rules import attach_thesis_rule_eval, evaluate_thesis_rules
 
 BASE = {
     "summary": "test",
@@ -115,13 +115,40 @@ def test_any_inside_all_and_missing_data_is_conservative():
     assert not ev["sell_signal"], "missing data inside an all-group fired an exit signal"
 
 
-def test_schema_rejects_malformed_groups():
+def test_a_rule_can_be_written_with_op():
+    ev = evaluate_thesis_rules(HOLDING, thesis([{"field": "revenue_growth", "op": "<", "value": 10}]))
+    assert ev["sell_signal"]
+
+
+def test_a_rule_can_compare_two_fields():
+    # Revenue grows by 5%, less than the net margin of 30%.
+    for operator, sell in (("<", True), (">", False)):
+        rule = {"field": "revenue_growth", "operator": operator, "value": {"fieldRef": "profit_margins"}}
+        assert evaluate_thesis_rules(HOLDING, thesis([rule]))["sell_signal"] is sell
+
+
+def test_a_mistyped_thesis_switches_off_only_its_own_stock():
+    holdings = [{**HOLDING, "yahoo_symbol": symbol, "name": symbol} for symbol in ("TYPO", "GOOD")]
+    rules = {"TYPO": "15", "GOOD": 15}
+    theses = {s: {**BASE, "sell_rules": [{"field": "roic", "operator": "<", "value": v}]} for s, v in rules.items()}
+    assert [row["symbol"] for row in attach_thesis_rule_eval(holdings, theses)["sell"]] == ["GOOD"]
+    assert holdings[0]["thesis_rule_eval"]["allocation_status"] == "unknown"
+
+
+def test_schema_rejects_malformed_rules():
     for bad in (
         [{"all": [{"field": "roic", "operator": "<", "value": 15}],
           "any": [{"field": "roic", "operator": "<", "value": 15}]}],  # both
         [{"description": "empty group"}],  # neither
         [{"all": []}],  # empty children
         [{"all": [{"field": "not_a_field", "operator": "<", "value": 1}]}],  # bad nested leaf
+        [{"field": "roic", "op": "<", "operator": ">", "value": 15}],  # two operators: which one counts?
+        [{"field": "roic", "operator": "<", "value": "15"}],  # a number in quotes
+        [{"field": "roic", "operator": "<", "value": True}],
+        [{"field": "roic", "operator": "<", "value": {}}],
+        [{"field": "roic", "operator": "<", "value": {"fieldref": "pe_ratio"}}],  # should be fieldRef
+        [{"field": "roic", "operator": "<", "value": {"fieldRef": "not_a_field"}}],
+        [{"field": "roic", "operator": "in", "value": 15}],  # needs a list, so it could never fire
     ):
         try:
             thesis(bad)

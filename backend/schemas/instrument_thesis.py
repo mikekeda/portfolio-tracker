@@ -3,7 +3,7 @@
 from datetime import date
 from typing import Any, Literal, Union
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt, model_validator
 
 ThesisConviction = Literal["low", "medium", "high"]
 
@@ -37,7 +37,7 @@ THESIS_RULE_FIELDS = frozenset({
     "target_weight_max_pct",
 })
 
-THESIS_RULE_OPERATORS = frozenset({">=", "<=", ">", "<", "==", "!=", "in", "not_in"})
+THESIS_RULE_OPERATORS = frozenset({">=", "<=", ">", "<", "==", "!="})
 
 
 class ThesisRuleSchema(BaseModel):
@@ -47,7 +47,7 @@ class ThesisRuleSchema(BaseModel):
 
     field: str
     operator: str
-    value: Union[float, int, str, dict[str, str]]
+    value: Union[StrictFloat, StrictInt, dict[Literal["fieldRef"], str]]
     description: str = ""
 
     @model_validator(mode="before")
@@ -55,6 +55,7 @@ class ThesisRuleSchema(BaseModel):
     def normalize_operator_alias(cls, data: Any) -> Any:
         if isinstance(data, dict) and "op" in data and "operator" not in data:
             data = {**data, "operator": data["op"]}
+            del data["op"]
         return data
 
     @model_validator(mode="after")
@@ -63,6 +64,8 @@ class ThesisRuleSchema(BaseModel):
             raise ValueError(f"field must be one of: {sorted(THESIS_RULE_FIELDS)}")
         if self.operator not in THESIS_RULE_OPERATORS:
             raise ValueError(f"operator must be one of: {sorted(THESIS_RULE_OPERATORS)}")
+        if isinstance(self.value, dict) and self.value.get("fieldRef") not in THESIS_RULE_FIELDS:
+            raise ValueError(f"fieldRef must be one of: {sorted(THESIS_RULE_FIELDS)}")
         return self
 
 
