@@ -260,6 +260,8 @@ async def load_market_data(session: AsyncSession, start: date, end: date | None 
     fundamentals = pd.DataFrame(records)
     if not fundamentals.empty:
         fundamentals = fundamentals.sort_values(["symbol", "date"]).reset_index(drop=True)
+        # A column no row has a figure for would hold None, which can't be compared with a number.
+        fundamentals = fundamentals.astype(dict.fromkeys(FUNDAMENTAL_COLUMNS, float))
         # Consecutive-snapshot streak of a fired sell rule, ending at each row.
         # Cumulative within run-groups → backward-only, so truncating history
         # never changes past streak values (invariance-check safe).

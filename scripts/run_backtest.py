@@ -109,8 +109,10 @@ def _trades_match(t_full: pd.DataFrame, t_part: pd.DataFrame) -> bool:
     truncation moves a score by ~1e-16. Leakage changes which symbol is bought,
     not its last bit, and any real divergence clears this by many orders.
     """
-    if list(t_full.columns) != list(t_part.columns) or len(t_full) != len(t_part):
+    if len(t_full) != len(t_part):
         return False
+    if t_full.empty:
+        return True  # a log without a single trade has no columns either
 
     for col in t_full.columns:
         left, right = t_full[col], t_part[col]
@@ -129,6 +131,8 @@ def _describe_trade_divergence(t_full: pd.DataFrame, t_part: pd.DataFrame) -> st
     z-score moved — a universe-composition change, not a look-ahead leak.
     """
     lines = [f"  rows: full={len(t_full)} truncated={len(t_part)}"]
+    if t_full.empty or t_part.empty:
+        return lines[0]
     if len(t_full) != len(t_part):
         n = min(len(t_full), len(t_part))
         lines.append(f"  row counts differ; comparing the first {n}")

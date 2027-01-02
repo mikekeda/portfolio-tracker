@@ -26,6 +26,8 @@ from backend.agent.backtest.data import (
     use_sec_universe,
 )
 
+WEIGHT_DUST = 1e-9
+
 
 @dataclass
 class BacktestResult:
@@ -150,8 +152,10 @@ def _fill(
             limits,
         )
         if order.action in ("exit", "trim"):
-            quantity = positions.get(order.symbol, 0.0) if order.action == "exit" else order.value_gbp / price
-            quantity = min(quantity, positions.get(order.symbol, 0.0))
+            held = positions.get(order.symbol, 0.0)
+            # An exit cut by the sell budget leaves some weight and is an order for its value, like a trim.
+            closes = order.action == "exit" and order.weight_after < WEIGHT_DUST
+            quantity = held if closes else min(order.value_gbp / price, held)
             value = quantity * price
             positions[order.symbol] = positions.get(order.symbol, 0.0) - quantity
             if positions[order.symbol] <= 1e-9:
